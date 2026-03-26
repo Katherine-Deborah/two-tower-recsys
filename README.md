@@ -44,13 +44,13 @@ docker-compose up --build
 
 ```mermaid
 flowchart LR
-    A[Amazon Reviews\nDataset] --> B[data_validation.py\nGreat Expectations]
-    B --> C[dataset.py\nNegative Sampling]
-    C --> D[train.py\nBPR Loss]
-    D --> E[MLflow\nExperiment Registry]
-    E --> F[artifacts/\n.pt + mappings]
-    F --> G[FastAPI\napi/main.py]
-    G --> H[/recommend\n/similar/:id\n/health]
+    A["Amazon Reviews<br/>Dataset"] --> B["data_validation.py<br/>Great Expectations"]
+    B --> C["dataset.py<br/>Negative Sampling"]
+    C --> D["train.py<br/>BPR Loss"]
+    D --> E["MLflow<br/>Experiment Registry"]
+    E --> F["artifacts/<br/>.pt + mappings"]
+    F --> G["FastAPI<br/>api/main.py"]
+    G --> H["/recommend<br/>/similar/:id<br/>/health"]
 ```
 
 ---
