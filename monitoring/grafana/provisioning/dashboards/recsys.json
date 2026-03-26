@@ -1,0 +1,53 @@
+{
+  "title": "RecSys API",
+  "uid": "recsys-api",
+  "schemaVersion": 38,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Request Rate (req/s)",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 6},
+      "targets": [{
+        "expr": "rate(http_requests_total{job=\"recsys-api\"}[1m])",
+        "legendFormat": "{{method}} {{handler}} {{status_code}}"
+      }]
+    },
+    {
+      "id": 2,
+      "title": "Inference Latency p50 / p95 / p99 (ms)",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "histogram_quantile(0.50, rate(recsys_inference_latency_seconds_bucket[1m])) * 1000", "legendFormat": "p50"},
+        {"expr": "histogram_quantile(0.95, rate(recsys_inference_latency_seconds_bucket[1m])) * 1000", "legendFormat": "p95"},
+        {"expr": "histogram_quantile(0.99, rate(recsys_inference_latency_seconds_bucket[1m])) * 1000", "legendFormat": "p99"}
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Recommendations Served (total)",
+      "type": "stat",
+      "gridPos": {"x": 0, "y": 6, "w": 6, "h": 4},
+      "targets": [{"expr": "sum(recsys_recommendations_total)", "legendFormat": "total"}]
+    },
+    {
+      "id": 4,
+      "title": "Unknown User Rate",
+      "type": "stat",
+      "gridPos": {"x": 6, "y": 6, "w": 6, "h": 4},
+      "targets": [{"expr": "rate(recsys_unknown_users_total[5m])", "legendFormat": "unknown/s"}]
+    },
+    {
+      "id": 5,
+      "title": "HTTP Error Rate (4xx / 5xx)",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 6, "w": 12, "h": 4},
+      "targets": [
+        {"expr": "rate(http_requests_total{status_code=~\"4..\"}[1m])", "legendFormat": "4xx"},
+        {"expr": "rate(http_requests_total{status_code=~\"5..\"}[1m])", "legendFormat": "5xx"}
+      ]
+    }
+  ]
+}

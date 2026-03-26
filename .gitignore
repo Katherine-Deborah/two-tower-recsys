@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.env
+
+# Data — raw files not committed
+data/raw/
+
+# Model artifacts — large binaries not committed
+artifacts/
+artifacts;C
+
+# MLflow local runs
+mlruns/
+
+# Notebooks
+notebooks/.ipynb_checkpoints/
+
+# Test / lint
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+*.log
