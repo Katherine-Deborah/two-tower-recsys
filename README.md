@@ -5,7 +5,7 @@
 > 0.0883 vs 0.0856), experiment tracking with MLflow, FastAPI serving with cold-start
 > fallback, data validation, monitoring, and CI/CD.
 
-![CI](https://github.com/Katherine-Deborah/recommendation-system/actions/workflows/ci.yml/badge.svg)](https://github.com/Katherine-Deborah/recommendation-system/actions/workflows/ci.yml)
+[![CI](https://github.com/Katherine-Deborah/recommendation-system/actions/workflows/ci.yml/badge.svg)](https://github.com/Katherine-Deborah/recommendation-system/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Docker](https://img.shields.io/badge/docker-ready-blue)
