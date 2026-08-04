@@ -13,7 +13,10 @@ data/raw/
 
 # Model artifacts — large binaries not committed
 artifacts/
-artifacts;C
+
+# ...except the demo's bundled checkpoint, needed to run the live Space
+!demo/artifacts/
+!demo/artifacts/**
 
 # MLflow local runs
 mlruns/
