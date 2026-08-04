@@ -86,10 +86,12 @@ with gr.Blocks(title="Two-Tower MovieLens Recommender") as demo:
         # 🎬 Two-Tower MovieLens Recommender
 
         Retrieval model trained from scratch on **MovieLens 25M** (160,770 users, 19,935 movies,
-        12.1M implicit-feedback interactions). BPR loss, learnable temperature, and multi-hot
-        genre features in the item tower. HR@10 = 0.0596 (beats popularity 0.0474, trails ALS
-        0.0856 — see the [README](https://github.com/Katherine-Deborah/recommendation-system)
-        for the full, honest results writeup and the bugs found along the way).
+        12.1M implicit-feedback interactions). Sampled-softmax loss with in-batch negatives
+        (logQ-corrected), learnable temperature, and multi-hot genre features in the item tower.
+        Test HR@10 = **0.0883** — beats both the popularity baseline (0.0474) and ALS matrix
+        factorisation (0.0856); see the
+        [README](https://github.com/Katherine-Deborah/recommendation-system) for the full
+        results writeup and the training bugs diagnosed along the way.
 
         Try a sample user ID: `{"`, `".join(sample_user_ids)}`
         """

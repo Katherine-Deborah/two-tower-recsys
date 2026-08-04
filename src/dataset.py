@@ -125,15 +125,18 @@ def split_interactions(
 
 class RecDataset(Dataset):
     """
-    Returns (user_idx, pos_item_idx, neg_item_idxs) for BPR training.
+    Returns (user_idx, pos_item_idx, neg_item_idxs) for BPR training, or just
+    (user_idx, pos_item_idx) when n_negatives=0 (in-batch negatives mode, where
+    the other positives in each batch serve as negatives and no sampling is
+    needed at all).
 
-    Negatives are sampled proportional to item popularity^0.75 (the word2vec/BPR
-    negative-sampling smoothing exponent), not uniformly. Uniform random negatives
-    are almost always long-tail items the model can separate from any positive
-    almost immediately, so the BPR loss saturates within one epoch and stops
-    producing useful gradient. Popularity-weighted sampling keeps serving "hard"
-    negatives (plausible, popular items the user didn't interact with), which is
-    what actually drives top-K ranking quality.
+    When sampling, negatives are drawn proportional to item popularity^0.75
+    (the word2vec/BPR negative-sampling smoothing exponent), not uniformly.
+    Uniform random negatives are almost always long-tail items the model can
+    separate from any positive almost immediately, so the BPR loss saturates
+    within one epoch and stops producing useful gradient. Popularity-weighted
+    sampling keeps serving "hard" negatives (plausible, popular items the user
+    didn't interact with), which is what actually drives top-K ranking quality.
     """
 
     def __init__(
@@ -148,6 +151,9 @@ class RecDataset(Dataset):
         self.items = torch.tensor(interactions["item_idx"].values, dtype=torch.long)
         self.n_items = n_items
         self.n_negatives = n_negatives
+
+        if n_negatives == 0:
+            return  # in-batch mode: no sampling pool or per-user positive sets needed
 
         # Pre-build positive item set per user for negative sampling
         self.user_positives: dict[int, set] = (
@@ -165,7 +171,10 @@ class RecDataset(Dataset):
     def __len__(self) -> int:
         return len(self.users)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int):
+        if self.n_negatives == 0:
+            return self.users[idx], self.items[idx]
+
         user = self.users[idx].item()
         pos = self.items[idx].item()
         positives = self.user_positives.get(user, set())

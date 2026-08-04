@@ -1,7 +1,13 @@
 """
-Generate training curve plots from MLflow runs.
+Generate training-curve figures from MLflow runs.
+
+Produces:
+  images/training_curves.png      — loss + validation HR@10 for the latest full run
+  images/experiment_comparison.png — val HR@10 across all full-scale runs
+
 Usage: python -m src.plot_curves
 """
+
 import os
 
 import matplotlib
@@ -11,6 +17,38 @@ import matplotlib.pyplot as plt
 import mlflow
 
 from src.config import Config
+from src.plot_style import (
+    BASELINE,
+    BLUE,
+    BLUE_STEPS,
+    INK_SECONDARY,
+    ORANGE,
+    SURFACE,
+    new_figure,
+    style_axis,
+)
+
+# Full-scale runs all share the run name "two-tower-v1"; identify each variant
+# by its logged test HR@10 (stable — these are the published numbers).
+VARIANT_BY_TEST_HR = {
+    0.0375: "ID-only",
+    0.0578: "+ temperature",
+    0.0596: "+ temp + genres",
+    0.0883: "+ in-batch negatives",
+}
+
+
+def _full_runs(client, exp_id):
+    """Finished full-scale runs (no user subsample), oldest first."""
+    runs = client.search_runs(
+        exp_id, filter_string="status = 'FINISHED'", order_by=["attributes.start_time ASC"]
+    )
+    return [r for r in runs if r.data.params.get("sample_users") in (None, "None")]
+
+
+def _variant_label(run) -> str:
+    hr = round(run.data.metrics.get("test_HR_at_10", -1), 4)
+    return VARIANT_BY_TEST_HR.get(hr, run.info.run_name)
 
 
 def plot_all_runs(out_dir: str = "images") -> None:
@@ -24,96 +62,79 @@ def plot_all_runs(out_dir: str = "images") -> None:
         print("No MLflow experiment found. Run training first.")
         return
 
-    runs = client.search_runs(
-        exp.experiment_id,
-        filter_string="status = 'FINISHED'",
-        order_by=["attributes.start_time ASC"],
-    )
+    runs = _full_runs(client, exp.experiment_id)
     if not runs:
-        print("No finished runs found.")
+        print("No finished full-scale runs found.")
         return
+    print(f"Found {len(runs)} finished full-scale run(s)")
 
-    print(f"Found {len(runs)} finished run(s)")
+    # ── Latest run: loss + val HR@10, two panels ─────────────────────────────
+    run = runs[-1]
+    run_id = run.info.run_id
+    k = int(run.data.params.get("top_k", 10))
 
-    # ── Per-run individual curves ─────────────────────────────────────────────
-    for run in runs:
-        name = run.info.run_name
-        run_id = run.info.run_id
-        k = int(run.data.params.get("top_k", 10))
+    loss_h = client.get_metric_history(run_id, "train_loss")
+    hr_h = client.get_metric_history(run_id, f"val_HR_at_{k}")
+    best_ep = int(run.data.metrics.get("best_epoch", 0))
+    best_hr = run.data.metrics.get(f"best_val_HR_at_{k}", 0)
 
-        loss_h  = client.get_metric_history(run_id, "train_loss")
-        hr_h    = client.get_metric_history(run_id, f"val_HR_at_{k}")
-        ndcg_h  = client.get_metric_history(run_id, f"val_NDCG_at_{k}")
+    fig, (ax1, ax2) = new_figure(11, 4, ncols=2)
 
-        if not loss_h:
-            continue
+    ax1.plot([m.step for m in loss_h], [m.value for m in loss_h],
+             color=BLUE, linewidth=2, solid_capstyle="round",
+             marker="o", markersize=4, markeredgecolor=SURFACE, markeredgewidth=1)
+    ax1.set_xlabel("Epoch")
+    ax1.set_ylabel("Training loss")
+    ax1.set_title("Training loss", fontweight="bold", fontsize=11)
+    style_axis(ax1, integer_x=True)
 
-        epochs    = [m.step for m in loss_h]
-        losses    = [m.value for m in loss_h]
-        hr_vals   = [m.value for m in hr_h]
-        ndcg_vals = [m.value for m in ndcg_h]
+    ax2.plot([m.step for m in hr_h], [m.value for m in hr_h],
+             color=BLUE, linewidth=2, solid_capstyle="round",
+             marker="o", markersize=4, markeredgecolor=SURFACE, markeredgewidth=1)
+    ax2.axvline(best_ep, color=BASELINE, linewidth=1)
+    ax2.annotate(f"best epoch {best_ep}\nHR@{k}={best_hr:.4f}",
+                 xy=(best_ep, best_hr), xytext=(6, -18), textcoords="offset points",
+                 fontsize=8.5, color=INK_SECONDARY)
+    ax2.set_xlabel("Epoch")
+    ax2.set_ylabel(f"Validation HR@{k}")
+    ax2.set_title(f"Validation HR@{k}", fontweight="bold", fontsize=11)
+    style_axis(ax2, integer_x=True)
 
-        embed_dim = run.data.params.get("embedding_dim", "?")
-        lr        = run.data.params.get("lr", "?")
-        best_hr   = run.data.metrics.get(f"best_val_HR_at_{k}", 0)
-        best_ep   = int(run.data.metrics.get("best_epoch", 0))
+    label = _variant_label(run)
+    fig.suptitle(f"Two-Tower ({label}) — full MovieLens 25M run",
+                 fontsize=12, fontweight="bold", y=1.02)
+    plt.tight_layout()
+    fname = f"{out_dir}/training_curves.png"
+    plt.savefig(fname, bbox_inches="tight", dpi=150, facecolor=SURFACE)
+    plt.close()
+    print(f"Saved {fname}")
 
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4))
-
-        ax1.plot(epochs, losses, color="#3b82f6", linewidth=2, marker="o", markersize=3)
-        ax1.set_xlabel("Epoch")
-        ax1.set_ylabel("BPR Loss")
-        ax1.set_title("Training Loss", fontweight="bold")
-
-        ax2.plot(epochs, hr_vals,   color="#10b981", linewidth=2,
-                 marker="o", markersize=3, label=f"HR@{k}")
-        ax2.plot(epochs, ndcg_vals, color="#8b5cf6", linewidth=2,
-                 marker="s", markersize=3, label=f"NDCG@{k}")
-        ax2.axvline(best_ep, color="#ef4444", linewidth=1, linestyle="--", alpha=0.6,
-                    label=f"Best epoch {best_ep}")
-        ax2.set_xlabel("Epoch")
-        ax2.set_ylabel("Metric")
-        ax2.set_title("Validation Metrics", fontweight="bold")
-        ax2.legend(fontsize=9)
-
-        fig.suptitle(
-            f"{name}  (embed={embed_dim}, lr={lr})  —  best HR@{k}={best_hr:.4f}",
-            fontsize=11, fontweight="bold"
-        )
-        plt.tight_layout()
-
-        fname = f"{out_dir}/training_curves_{name}.png"
-        plt.savefig(fname, bbox_inches="tight")
-        plt.close()
-        print(f"Saved {fname}")
-
-    # ── Combined HR@K comparison across all runs ──────────────────────────────
-    fig, ax = plt.subplots(figsize=(10, 5))
-    colors = ["#3b82f6", "#f59e0b", "#10b981", "#8b5cf6", "#ef4444"]
-
-    for i, run in enumerate(runs):
-        name  = run.info.run_name
-        run_id = run.info.run_id
-        k     = int(run.data.params.get("top_k", 10))
-        hr_h  = client.get_metric_history(run_id, f"val_HR_at_{k}")
+    # ── All full runs: val HR@10 comparison ──────────────────────────────────
+    fig, ax = new_figure(9, 4.5)
+    n = len(runs)
+    for i, r in enumerate(runs):
+        hr_h = client.get_metric_history(r.info.run_id, "val_HR_at_10")
         if not hr_h:
             continue
-        epochs  = [m.step for m in hr_h]
-        hr_vals = [m.value for m in hr_h]
-        embed   = run.data.params.get("embedding_dim", "?")
-        lr      = run.data.params.get("lr", "?")
-        ax.plot(epochs, hr_vals, color=colors[i % len(colors)], linewidth=2,
-                marker="o", markersize=3, label=f"{name} (d={embed}, lr={lr})")
+        # Oldest variants take the lightest ordinal-safe blue steps; the most
+        # recent run gets the strongest ink and the accent slot.
+        color = BLUE_STEPS[min(i + max(0, 4 - n), 3)] if i < n - 1 else ORANGE
+        ax.plot([m.step for m in hr_h], [m.value for m in hr_h],
+                color=color, linewidth=2, solid_capstyle="round",
+                marker="o", markersize=4, markeredgecolor=SURFACE, markeredgewidth=1,
+                label=_variant_label(r))
 
-    ax.axhline(0.0004, color="#6b7280", linewidth=1, linestyle=":", label="Random baseline")
-    ax.set_xlabel("Epoch", fontsize=11)
-    ax.set_ylabel("HR@10", fontsize=11)
-    ax.set_title("Experiment Comparison — Validation HR@10", fontsize=12, fontweight="bold")
-    ax.legend(fontsize=9)
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Validation HR@10")
+    ax.set_title("Validation HR@10 across full-scale runs", fontweight="bold", fontsize=12)
+    style_axis(ax, integer_x=True)
+    leg = ax.legend(fontsize=9, frameon=False)
+    for text in leg.get_texts():
+        text.set_color(INK_SECONDARY)
 
     plt.tight_layout()
     fname = f"{out_dir}/experiment_comparison.png"
-    plt.savefig(fname, bbox_inches="tight")
+    plt.savefig(fname, bbox_inches="tight", dpi=150, facecolor=SURFACE)
     plt.close()
     print(f"Saved {fname}")
 

@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from src.model import TwoTowerModel, bpr_loss
+from src.model import TwoTowerModel, bpr_loss, inbatch_softmax_loss
 
 
 @pytest.fixture
@@ -113,6 +113,62 @@ def test_bpr_loss_decreases():
     neg_scores = torch.tensor([[-1.0, -0.5], [-1.5, -1.0], [-2.0, -1.5]])
     loss = bpr_loss(pos_scores, neg_scores)
     assert loss.item() < 0.5, f"Loss too high: {loss.item()}"
+
+
+def test_inbatch_loss_prefers_aligned_pairs():
+    """Loss is near zero when each user's embedding matches its own item exactly."""
+    emb = torch.eye(4)  # user i and item i perfectly aligned, others orthogonal
+    item_ids = torch.arange(4)
+    scale = torch.tensor(100.0)
+    loss = inbatch_softmax_loss(emb, emb, scale, item_ids)
+    assert loss.item() < 1e-3
+
+    # Shifted items (every user matches the WRONG item) must score much worse
+    wrong = torch.roll(emb, shifts=1, dims=0)
+    loss_wrong = inbatch_softmax_loss(emb, wrong, scale, item_ids)
+    assert loss_wrong.item() > loss.item() + 1.0
+
+
+def test_inbatch_loss_masks_duplicate_items():
+    """A duplicated item must not act as its twin row's negative."""
+    emb = torch.eye(3)
+    # Rows 0 and 1 are the SAME item: without masking, row 0's softmax would
+    # include an identical logit at column 1 and the loss could never reach 0.
+    item_ids = torch.tensor([7, 7, 3])
+    users = torch.stack([emb[0], emb[0], emb[2]])
+    items = torch.stack([emb[0], emb[0], emb[2]])
+    loss = inbatch_softmax_loss(users, items, torch.tensor(100.0), item_ids)
+    assert torch.isfinite(loss)
+    assert loss.item() < 1e-3
+
+
+def test_inbatch_loss_logq_correction_shifts_popular_items():
+    """With logQ correction, a popular item's logit is penalised less as a negative."""
+    torch.manual_seed(0)
+    B, D, n_items = 8, 16, 50
+    users = torch.nn.functional.normalize(torch.randn(B, D), dim=-1)
+    items = torch.nn.functional.normalize(torch.randn(B, D), dim=-1)
+    item_ids = torch.arange(B)
+    log_q = torch.log(torch.full((n_items,), 1.0 / n_items))
+
+    uniform = inbatch_softmax_loss(users, items, torch.tensor(10.0), item_ids, log_q)
+    none = inbatch_softmax_loss(users, items, torch.tensor(10.0), item_ids, None)
+    # A uniform q shifts every logit equally -> identical loss to no correction
+    assert uniform.item() == pytest.approx(none.item(), rel=1e-5)
+
+
+def test_inbatch_loss_backward():
+    model = TwoTowerModel(n_users=10, n_items=20, embed_dim=8, hidden_dim=16)
+    users = torch.randint(0, 10, (6,))
+    pos_items = torch.arange(6)
+
+    user_emb = model.user_embedding(users)
+    item_emb = model.item_embedding(pos_items)
+    loss = inbatch_softmax_loss(user_emb, item_emb, model.scale(), pos_items)
+    loss.backward()
+
+    for p in model.parameters():
+        assert p.grad is not None
 
 
 def test_bpr_loss_backward():

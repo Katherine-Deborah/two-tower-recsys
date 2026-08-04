@@ -18,8 +18,8 @@ train:
 train-smoke:
 	python -m src.train --sample-users 10000 --epochs 3 --model-name two-tower-smoke
 
-train-exp2:
-	python -m src.train --embed-dim 128 --hidden-dim 256 --lr 3e-4 --neg-samples 8 --model-name two-tower-v2
+train-inbatch:
+	python -m src.train --inbatch
 
 baselines:
 	python -m src.baselines

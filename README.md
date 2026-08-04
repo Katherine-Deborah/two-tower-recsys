@@ -1,7 +1,8 @@
 # recsys-mlops
 
 > End-to-end movie recommendation system with an MLOps pipeline: Two-Tower retrieval model
-> trained on MovieLens 25M, experiment tracking with MLflow, FastAPI serving with cold-start
+> trained on MovieLens 25M that **beats an ALS matrix-factorisation baseline** (test HR@10
+> 0.0883 vs 0.0856), experiment tracking with MLflow, FastAPI serving with cold-start
 > fallback, data validation, monitoring, and CI/CD.
 
 [![CI](https://github.com/Katherine-Deborah/recommendation-system/actions/workflows/ci.yml/badge.svg)](https://github.com/Katherine-Deborah/recommendation-system/actions/workflows/ci.yml)
@@ -47,7 +48,7 @@ docker-compose up --build
 flowchart LR
     A["MovieLens 25M<br/>Ratings"] --> B["data_validation.py<br/>Quality checks"]
     B --> C["dataset.py<br/>Implicit feedback + 5-core<br/>+ negative sampling"]
-    C --> D["train.py<br/>BPR Loss"]
+    C --> D["train.py<br/>Sampled-softmax, in-batch negatives"]
     D --> E["MLflow<br/>Experiment Registry"]
     E --> F["artifacts/<br/>.pt + mappings + history"]
     F --> G["FastAPI<br/>api/main.py"]
@@ -71,11 +72,14 @@ recommendation-system/
 │   ├── evaluate.py          # vectorised HR@K, NDCG@K, MRR
 │   ├── baselines.py         # popularity + ALS under the same protocol
 │   ├── inference.py         # load model, generate recs
+│   ├── benchmark.py         # /recommend latency benchmark (p50/p95/p99)
 │   └── data_validation.py   # data quality checks (pandas-based)
 ├── api/
 │   ├── main.py              # FastAPI app
 │   ├── schemas.py           # Pydantic request/response models
 │   └── dependencies.py      # model + history loading on startup
+├── demo/                    # self-contained Gradio demo (Hugging Face Spaces)
+├── notebooks/eda.ipynb      # MovieLens 25M exploratory analysis
 ├── tests/
 ├── .github/workflows/ci.yml
 ├── Dockerfile
@@ -105,10 +109,13 @@ least 5 interactions. See `data/README.md` for schema and licensing.
   L2-normalize` — genres (from `movies.parquet`) are concatenated onto the ID embedding
   before the MLP, giving the item side a content signal ALS structurally can't use
 - **Similarity**: dot product of unit-norm embeddings (= cosine similarity) at serving
-  time; a learnable logit-scale (`TwoTowerModel.scale()`) rescales this *inside the BPR
-  loss only*, CLIP/SimCLR-style — see Design Decisions
-- **Loss**: Bayesian Personalised Ranking (BPR) with popularity-weighted sampled
-  negatives (`item_count^0.75`, 4 negatives per positive by default)
+  time; a learnable logit-scale (`TwoTowerModel.scale()`) rescales this *inside the
+  training loss only*, CLIP/SimCLR-style — see Design Decisions
+- **Loss**: sampled softmax over **in-batch negatives** — every other positive in a
+  1024-batch serves as a negative (~1023 free negatives per positive), with logQ
+  popularity correction and duplicate-item masking. A BPR path with
+  popularity-weighted sampled negatives (`item_count^0.75`) is kept for ablation
+  (`use_inbatch_negatives=False`)
 
 **Evaluation protocol**: time-based leave-one-out — each user's last interaction is
 test, second-to-last is validation, the rest is train. Metrics are computed against
@@ -125,48 +132,53 @@ Baselines run under the *identical* evaluation code path as the neural model
 Dataset after implicit-feedback conversion + 5-core filter: **160,770 users,
 19,935 movies, 12.1M train interactions**.
 
+![Test HR@10 by model](images/results_hr10.png)
+
 | Model | HR@10 | NDCG@10 | MRR | Notes |
 |-------|-------|---------|-----|-------|
 | Random | 0.0005 | 0.0002 | 0.0001 | theoretical |
-| Two-Tower (ID-only) | 0.0375 | 0.0175 | 0.0116 | superseded — see below |
+| Two-Tower (ID-only, BPR) | 0.0375 | 0.0175 | 0.0116 | superseded — see below |
 | Two-Tower (+ learnable temperature) | 0.0578 | 0.0285 | 0.0197 | superseded — see below |
-| **Two-Tower (+ temperature + genre features)** | **0.0596** | **0.0293** | **0.0203** | test set, best checkpoint (epoch 9/19, early-stopped) |
+| Two-Tower (+ temperature + genre features) | 0.0596 | 0.0293 | 0.0203 | superseded — see below |
 | Popularity | 0.0474 | 0.0238 | 0.0167 | strongest non-personalised baseline |
 | ALS (implicit MF) | 0.0856 | 0.0426 | 0.0298 | matrix factorisation reference |
+| **Two-Tower (+ in-batch negatives)** | **0.0883** | **0.0435** | **0.0301** | test set, best checkpoint (epoch 18/20) |
 
-**The Two-Tower beats popularity, but still trails ALS by a real margin.** A first full
-run of this architecture (HR@10 0.0375) lost to both baselines and converged after 2
-epochs — see `BUILD_LOG.md` for the two training bugs fixed before that number was
-trusted (an LR scheduler reacting to noisy validation HR@10, and uniform random negative
-sampling that saturated BPR loss). Diagnosing *why* it still converged so early turned
-up a third, architectural issue: both towers L2-normalise their output, so the BPR loss
-saw scores bounded to `[-1, 1]` with no learnable temperature — a narrow logit range
-caps how sharp a ranking loss can push scores apart. Adding a learnable logit-scale
-(`TwoTowerModel.scale()`, CLIP/SimCLR-style, applied only inside the training loss) took
-HR@10 from 0.0375 → 0.0578 (+54%), clearing the popularity bar for the first time.
+**The final model beats every baseline, including ALS — but it took four iterations to
+get there, and the intermediate losses are reported above rather than hidden.**
 
-Feeding multi-hot genre features into the item tower on top of that (`ItemTower`'s MLP
-input is now `[ID embedding | genre one-hot]`) added a further, smaller gain: 0.0578 →
-0.0596 (+3%). This is an honest result, not a rounding-friendly one: a 50K-user reduced-
-scale diagnostic had suggested a much larger jump (+11% at that scale, still rising), but
-the full 12.1M-interaction run converged to a far more modest improvement. The likely
-explanation is that with enough interaction data, the ID embeddings already learn most of
-what 19 coarse genre categories would tell the model — content features matter more
-exactly where ID data is sparsest (long-tail items, cold start), which the leave-one-out
-HR@10 metric on the full catalogue doesn't isolate. **The remaining ~30% gap to ALS is
-real and unresolved**: ALS solves a global least-squares optimum over the full
-interaction matrix every iteration; this Two-Tower learns from mini-batches of BPR
-triplets, and coarse genre tags are a weak content signal compared to what richer item
-features (text embeddings, cast/director, temporal features) or a fundamentally
-different training signal (in-batch negatives, sequential modelling) could offer — see
-*What I'd Do With More Time*. The previous iteration of this project (Amazon Video Games)
-reported HR@10 = 0.0187 as "47× random" — which would have *lost* to popularity too,
-just silently. Baselines exist precisely so a regression like that shows up in a table
-instead of a headline, and an honest "still behind ALS" is worth more than a number that
-doesn't hold up to scrutiny.
+The first full run (HR@10 0.0375) lost to *both* baselines and converged after 2 epochs —
+see `BUILD_LOG.md` for the two training bugs fixed before that number was trusted (an LR
+scheduler reacting to noisy validation HR@10, and uniform random negative sampling that
+saturated BPR loss). Diagnosing why it still converged early turned up an architectural
+issue: both towers L2-normalise their output, so the loss saw scores bounded to `[-1, 1]`
+with no learnable temperature. A CLIP/SimCLR-style learnable logit-scale (applied only
+inside the training loss) took HR@10 to 0.0578 (+54%), clearing popularity. Genre
+features in the item tower added a modest +3% (0.0596) — honestly reported after a
+reduced-scale diagnostic had suggested +11%.
 
-> Numbers regenerate via `make baselines` and `make train`
-> (`artifacts/baseline_metrics.json`).
+The step that closed the ALS gap was **replacing per-example sampled negatives with
+in-batch negatives**: a sampled-softmax loss where every other positive in a 1024-batch
+serves as a negative, giving ~1023 hard, popularity-distributed negatives per positive
+at no extra forward-pass cost — the standard industrial two-tower training signal
+(YouTube/Google retrieval). Two details matter: a **logQ correction** (Yi et al., 2019)
+subtracts each item's log sampling probability so popular items aren't over-penalised as
+negatives, and **duplicate-item masking** prevents an item that appears twice in a batch
+from being scored as its own negative. HR@10: 0.0596 → **0.0883** (+48%), past ALS on
+all three metrics — decisively on HR@10 (+3.2%), narrowly on NDCG@10 and MRR.
+
+![Validation HR@10 across runs](images/experiment_comparison.png)
+
+The previous iteration of this project (Amazon Video Games) reported HR@10 = 0.0187 as
+"47× random" — which would have *lost* to popularity, just silently. Baselines exist
+precisely so a regression like that shows up in a table instead of a headline; the same
+evaluation discipline that exposed three generations of losing models is what makes the
+final win credible.
+
+![Training curves](images/training_curves.png)
+
+> Numbers regenerate via `make baselines` and `make train-inbatch`; figures via
+> `make plot` (`artifacts/baseline_metrics.json`, MLflow run history).
 
 ---
 
@@ -191,6 +203,21 @@ curl -X POST http://localhost:8000/recommend \
   -d '{"user_id": "42", "top_k": 5}'
 ```
 
+### Serving latency
+
+Measured end-to-end (HTTP round-trip, real user IDs, exclude-seen on) against the full
+160K-user / 20K-item model with `python -m src.benchmark`, on an Apple-silicon laptop:
+
+| Requests | Concurrency | Throughput | p50 | p95 | p99 |
+|---|---|---|---|---|---|
+| 300 | 1 | 364 req/s | 2.7 ms | 3.2 ms | 3.5 ms |
+| 1000 | 16 | 412 req/s | 38.1 ms | 47.4 ms | 97.4 ms |
+
+Single-request latency is ~3 ms (one matrix-vector product over pre-computed item
+embeddings + top-K). Under 16 concurrent clients the single uvicorn worker saturates at
+~410 req/s and latency becomes queueing-dominated — the standard scaling path is more
+workers, then ANN retrieval (see below).
+
 ```json
 {
   "user_id": "42",
@@ -210,17 +237,27 @@ curl -X POST http://localhost:8000/recommend \
 **Why Two-Tower over Matrix Factorisation?**
 Two-Tower separates the user and item encoding paths, enabling pre-computation of all item
 embeddings at startup. At inference, a recommendation is a single matrix-vector product.
-The results table shows the honest cost of that flexibility today: this Two-Tower
-(HR@10 0.0596, with a learnable temperature and genre features) beats popularity but
-still trails ALS (0.0856), a much simpler model that solves a global least-squares
-optimum over the full matrix each iteration. Content features closed only a small part
-of that gap (see Results) — coarse genre tags are a weak signal next to what richer
-content (text, cast) or a different training signal (in-batch negatives, sequential
-modelling) could offer. The real argument for Two-Tower over MF isn't a win on today's
-numbers: it's that the architecture has open slots (the item tower's feature input,
-the training loss) that a fixed ALS factor matrix structurally doesn't, and this project
-demonstrates using two of them (temperature, content features) without yet closing the
-gap — an honest, in-progress case for the architecture rather than a finished one.
+For three model generations the results table showed the honest cost of that flexibility:
+the Two-Tower trailed ALS, a much simpler model that solves a global least-squares optimum
+over the full matrix each iteration. The argument made then was that the architecture has
+open slots (the item tower's feature input, the training loss) that a fixed ALS factor
+matrix structurally doesn't — and the final iteration cashed that argument in: switching
+the training signal to in-batch sampled softmax (a change that is *only possible because*
+the loss is an open slot) pushed the Two-Tower past ALS on all three metrics. Content
+features (genres) and the learnable temperature each contributed along the way.
+
+**Why in-batch negatives over sampled BPR?**
+With ~20K items, any fixed number of per-example sampled negatives is a weak training
+signal: 4 negatives per positive means the model compares each positive against a
+vanishing fraction of the catalogue, and even popularity-weighted sampling saturates on
+"easy" comparisons. In-batch negatives turn every batch into a 1024-way classification
+problem — each positive is scored against 1023 other users' positives, which are
+popularity-distributed (hard by construction) and cost nothing extra to embed. Two
+standard corrections make it work: logQ correction (subtract `log q_j` from each item's
+logit, else popular items are over-penalised for appearing as negatives so often) and
+duplicate masking (a popular item appearing as two rows' positive in one batch must not
+be scored as its own negative). Result: +48% HR@10 over the best sampled-negative
+variant, and the first win over ALS.
 
 **Why a learnable temperature on the similarity score?**
 Both towers L2-normalise their output (for a stable, bounded similarity metric), which
@@ -241,10 +278,11 @@ exactly where ID embeddings are weakest (sparse, long-tail items), a regime a sm
 subsample overweights relative to the full catalogue. Richer content (text/plot
 embeddings, cast) is the more likely next lever, not just more genre engineering.
 
-**Why BPR loss over BCE?**
-BPR directly optimises ranking (is the positive ranked above the negative?) rather than
-predicting an absolute rating. Recommendation is a ranking problem; BPR matches the actual
-objective. BCE treats all unobserved (user, item) pairs as negatives, which is noisy for
+**Why a ranking loss over BCE?**
+Both training paths (sampled softmax and the BPR ablation) directly optimise ranking —
+is the positive scored above the negatives? — rather than predicting an absolute rating.
+Recommendation is a ranking problem; the loss should match the actual objective. BCE
+treats all unobserved (user, item) pairs as independent negatives, which is noisy for
 implicit feedback data.
 
 **Why implicit feedback (rating ≥ 4) instead of predicting ratings?**
@@ -275,10 +313,7 @@ shared across teams and data sources — not yet true here.
 
 - **Richer content features**: genre features (done — 19 categories, +3% HR@10) were a
   weak signal; text/plot embeddings or cast/director metadata are the more likely lever
-  to meaningfully close the ALS gap, plus better item cold-start and long-tail coverage
-- **In-batch negatives**: score each positive against every other item in its batch
-  (~1023 free negatives vs. the current 4 pool-sampled ones) instead of extra forward
-  passes — the standard industrial two-tower training signal, untried here
+  for item cold-start and long-tail coverage
 - **Sequential modelling**: replace static user embedding with a transformer over
   interaction history (SASRec / BERT4Rec)
 - **ANN retrieval (FAISS/Qdrant)**: brute-force scoring is fine at 20K items; ANN is the

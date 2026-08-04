@@ -387,6 +387,94 @@ bigger architectural change, not a quick follow-up.
 
 ---
 
+## 2026-08-03 — In-batch negatives: beating ALS, plus portfolio polish
+
+### Context
+
+A portfolio-readiness review identified the strongest remaining move: the model still
+trailed ALS (0.0596 vs 0.0856 HR@10), and the one untried lever with a real shot at
+closing the gap was **in-batch negatives** — the standard industrial two-tower training
+signal, already sitting in the "What I'd Do With More Time" list. Alongside it: stale
+Amazon-era images, an EDA notebook analysing the wrong dataset, and no serving latency
+numbers. All four were addressed in one session. (The demo/ Gradio app for Hugging Face
+Spaces was also built this session — deployment itself deferred to the user's personal
+machine because the work-network proxy breaks HF authentication.)
+
+### In-batch sampled softmax: implementation
+
+Replaced per-example sampled BPR negatives with a sampled-softmax loss over in-batch
+negatives (`inbatch_softmax_loss`, `src/model.py`): for a batch of B (user, positive)
+pairs, compute the B×B score matrix `scale * (U @ V.T)`; the diagonal entries are the
+positives, and each row's B−1 off-diagonal entries are its negatives — ~1023 negatives
+per positive at batch size 1024, with **zero extra forward passes** (the item embeddings
+were already computed as other rows' positives). Two corrections that industrial
+implementations consider load-bearing, both included from the start:
+
+- **logQ correction** (Yi et al., 2019): in-batch items appear as negatives proportional
+  to their training popularity, so popular items get systematically over-penalised;
+  subtracting `log q_j` from each item's logit removes the bias. Computed once from
+  train-set item frequencies.
+- **Duplicate masking**: at B=1024 over a ~20K-item catalogue, popular items collide in
+  a batch constantly. An item appearing as another row's positive is a *false* negative
+  for rows with the same item — masked to `-inf` before the cross-entropy.
+
+`RecDataset` gained an `n_negatives=0` mode that skips negative-pool construction
+entirely (the 5M-entry pool and per-user positive sets aren't needed), and the BPR path
+is preserved behind `Config.use_inbatch_negatives` for clean ablation. 4 new unit tests
+(perfect-alignment → near-zero loss, duplicate masking, uniform-logQ invariance,
+gradient flow); 46 total passing.
+
+### Diagnostic, then full run
+
+Same gate as every prior change — 50K users / 10 epochs before committing full compute:
+
+| | best val HR@10 (50K diagnostic) |
+|---|---|
+| + temp + genres (previous best) | 0.0820 |
+| + in-batch negatives | **0.1132** (+38%, still rising) |
+
+Full 20-epoch run (~145s/epoch — *faster* than BPR's ~308s despite the B×B matrix,
+because the 4-extra-forward-passes-per-positive are gone): best epoch 18, no early stop.
+
+Test-set metrics (best checkpoint):
+
+| Model | HR@10 | NDCG@10 | MRR |
+|-------|-------|---------|-----|
+| Popularity | 0.0474 | 0.0238 | 0.0167 |
+| Two-Tower (+ temp + genres) | 0.0596 | 0.0293 | 0.0203 |
+| ALS | 0.0856 | 0.0426 | 0.0298 |
+| **Two-Tower (+ in-batch negatives)** | **0.0883** | **0.0435** | **0.0301** |
+
+**The Two-Tower beats ALS on all three metrics** — decisively on HR@10 (+3.2% relative),
+narrowly on NDCG@10 and MRR — after three generations of honestly-reported losses. The
+API was booted against the new checkpoint and sanity-checked end-to-end: coherent
+personalised results (the same test user's recommendations stayed thematically stable
+across model generations), cold-start fallback intact.
+
+### Latency benchmark
+
+New `src/benchmark.py` (async httpx, configurable concurrency, real user IDs from the
+mappings artifact): p50 **2.7ms** single-client; ~410 req/s saturation at concurrency 16
+on one uvicorn worker (queueing-dominated past that). Table added to the README.
+
+### Portfolio polish
+
+- Deleted all 8 stale images (4 Amazon-era EDA plots, 4 old training-curve pngs).
+- New `src/plot_style.py` (shared CVD-safe palette + axis chrome), rewritten
+  `src/plot_curves.py` (labels each full run by variant, integer epoch ticks), new
+  `src/plot_results.py` (HR@10 bar chart, baselines gray / two-tower blue) — all three
+  figures now embedded in the README, which previously had *no* images at all.
+- `notebooks/eda.ipynb` rewritten for MovieLens 25M with executed outputs: rating
+  distribution (implicit threshold visualised), heavy-tail user/movie histograms,
+  monthly volume 1995–2019, top-10 sanity check — each finding tied to the pipeline
+  decision it motivated.
+- README: results narrative rewritten around the win (intermediate losses still in the
+  table), new in-batch design-decisions entry, latency section, structure updated.
+- `demo/` bundle refreshed with the new checkpoint + updated headline numbers, so the
+  Space deploy serves the ALS-beating model.
+
+---
+
 ## Issues I Faced (portfolio material)
 
 1. **Python packaging landmine — `pkg_resources` removed.** Fresh Python 3.12 venv +
@@ -506,3 +594,34 @@ bigger architectural change, not a quick follow-up.
     plateau? does a metric even move in the right direction?) fast, but their
     *magnitude* doesn't necessarily transfer to full scale — treat the diagnostic as a
     go/no-go gate before committing compute, not as a preview of the final number.
+
+
+15. **The negative-sampling *distribution* mattered more than the sampling *count*.**
+    Going from 4 popularity-weighted sampled negatives to ~1023 in-batch negatives was
+    worth +48% HR@10 — more than temperature scaling and genre features combined — and
+    it was also *faster* per epoch (145s vs 308s), because in-batch negatives reuse
+    embeddings already computed for other rows instead of paying 4 extra forward passes
+    per positive. But the naive version would have quietly failed: in-batch items appear
+    as negatives proportional to their popularity, so without the logQ correction the
+    loss systematically punishes popular items for being popular, and without duplicate
+    masking a batch containing the same hit movie twice scores it as its own negative.
+    Lesson: the headline technique ("in-batch negatives") is one line of matmul; the
+    corrections around it are where the actual engineering lives.
+
+16. **A stale server almost benchmarked the wrong model.** The latency benchmark's
+    freshly-booted API logged "startup complete" — then every request 404'd. A `lsof`
+    check found a *two-week-old* uvicorn process (from a since-deleted virtualenv, its
+    working directory long gone) still holding port 8000 and serving stale routes; the
+    new server had logged a bind failure and exited mid-log while the benchmark
+    cheerfully hit the zombie. Lesson: before benchmarking (or debugging "impossible"
+    API behaviour), verify *which process* owns the port — a healthy-looking response
+    proves something is listening, not that it's the thing you just started.
+
+17. **`nohup` output buffering made a healthy run look silent.** The detached full run
+    wrote nothing to its log for 9+ minutes (Python buffers stdout when it isn't a tty),
+    so the log-tail monitor stayed quiet and the only sign of life was CPU usage.
+    MLflow — which the training process writes to synchronously every epoch — was the
+    ground truth that showed 3 healthy epochs already logged. Extends lesson #13: an
+    external, queryable state store beats log-scraping not just for surviving session
+    death, but for observability while the job runs. (`python -u` would also fix the
+    log.)

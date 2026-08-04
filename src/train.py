@@ -19,7 +19,7 @@ from src.dataset import (
     split_interactions,
 )
 from src.evaluate import build_exclude_train, evaluate
-from src.model import TwoTowerModel, bpr_loss
+from src.model import TwoTowerModel, bpr_loss, inbatch_softmax_loss
 from src.utils import get_device
 
 
@@ -66,10 +66,20 @@ def train(cfg: Config | None = None) -> dict:
     train_df, val_df, test_df = split_interactions(df, user2id, item2id)
     print(f"[train] train={len(train_df):,}  val={len(val_df):,}  test={len(test_df):,}")
 
-    train_dataset = RecDataset(train_df, n_items, cfg.negative_samples, cfg.seed)
+    n_negatives = 0 if cfg.use_inbatch_negatives else cfg.negative_samples
+    train_dataset = RecDataset(train_df, n_items, n_negatives, cfg.seed)
     train_loader = DataLoader(
         train_dataset, batch_size=cfg.batch_size, shuffle=True, num_workers=0
     )
+
+    # logQ correction for in-batch sampled softmax: items appear as in-batch
+    # negatives proportional to their training frequency, so their logits get
+    # log q_j subtracted to undo that sampling bias (Yi et al., 2019).
+    log_q = None
+    if cfg.use_inbatch_negatives:
+        counts = np.bincount(train_df["item_idx"].values, minlength=n_items).astype(np.float64)
+        probs = (counts + 1.0) / (counts + 1.0).sum()
+        log_q = torch.log(torch.tensor(probs, dtype=torch.float32)).to(device)
 
     # Known train positives per user — masked during eval
     exclude_train = build_exclude_train(train_df)
@@ -109,22 +119,29 @@ def train(cfg: Config | None = None) -> dict:
             total_loss = 0.0
             t0 = time.time()
 
-            for user_ids, pos_ids, neg_ids in train_loader:
-                user_ids = user_ids.to(device)
-                pos_ids = pos_ids.to(device)
-                neg_ids = neg_ids.to(device)  # (B, n_neg)
+            for batch in train_loader:
+                if cfg.use_inbatch_negatives:
+                    user_ids, pos_ids = (t.to(device) for t in batch)
+                    user_emb = model.user_embedding(user_ids)
+                    item_emb = model.item_embedding(pos_ids)
+                    loss = inbatch_softmax_loss(
+                        user_emb, item_emb, model.scale(), pos_ids, log_q
+                    )
+                else:
+                    user_ids, pos_ids, neg_ids = (t.to(device) for t in batch)
 
-                pos_scores = model(user_ids, pos_ids)
+                    pos_scores = model(user_ids, pos_ids)
 
-                # Score each negative
-                B, N = neg_ids.shape
-                neg_ids_flat = neg_ids.view(-1)
-                neg_scores = model(
-                    user_ids.repeat_interleave(N), neg_ids_flat
-                ).view(B, N)
+                    # Score each negative
+                    B, N = neg_ids.shape
+                    neg_ids_flat = neg_ids.view(-1)
+                    neg_scores = model(
+                        user_ids.repeat_interleave(N), neg_ids_flat
+                    ).view(B, N)
 
-                scale = model.scale()
-                loss = bpr_loss(pos_scores * scale, neg_scores * scale)
+                    scale = model.scale()
+                    loss = bpr_loss(pos_scores * scale, neg_scores * scale)
+
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
@@ -252,6 +269,8 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--neg-samples", type=int, default=4)
+    parser.add_argument("--inbatch", action="store_true",
+                        help="Train with in-batch sampled-softmax negatives instead of BPR")
     parser.add_argument("--min-rating", type=float, default=4.0)
     parser.add_argument("--sample-users", type=int, default=None,
                         help="Subsample this many users for quick experiments")
@@ -264,6 +283,7 @@ if __name__ == "__main__":
         lr=args.lr,
         epochs=args.epochs,
         negative_samples=args.neg_samples,
+        use_inbatch_negatives=args.inbatch,
         min_rating=args.min_rating,
         sample_users=args.sample_users,
         model_name=args.model_name,

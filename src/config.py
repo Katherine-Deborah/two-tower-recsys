@@ -9,8 +9,9 @@ class Config:
     min_rating: float = 4.0  # treat ratings >= this as positive implicit feedback
     min_interactions: int = 5  # iterative k-core filter on users AND items
     sample_users: int | None = None  # subsample users for quick experiments (None = all)
-    negative_samples: int = 4  # negatives per positive in training
+    negative_samples: int = 4  # negatives per positive in training (BPR path)
     use_content_features: bool = True  # multi-hot genre features in the item tower
+    use_inbatch_negatives: bool = False  # sampled-softmax over in-batch negatives instead of BPR
 
     # Model
     embedding_dim: int = 64

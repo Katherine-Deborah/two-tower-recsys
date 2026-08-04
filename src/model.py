@@ -92,6 +92,40 @@ class TwoTowerModel(nn.Module):
             return self.item_tower(all_ids, self._item_feat(all_ids))
 
 
+def inbatch_softmax_loss(
+    user_emb: torch.Tensor,
+    item_emb: torch.Tensor,
+    scale: torch.Tensor,
+    item_ids: torch.Tensor,
+    log_q: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """
+    Sampled-softmax loss with in-batch negatives.
+
+    Each row's positive item serves as a negative for every other row, so a
+    batch of B pairs yields B-1 negatives per positive from embeddings already
+    computed — no extra forward passes. Two corrections matter in practice:
+
+    - logQ correction (Yi et al., 2019): items appear in-batch proportional to
+      their training popularity, which over-penalises popular items as
+      negatives; subtracting log q_j from each item's logit removes that
+      sampling bias.
+    - duplicate masking: the same item appearing as another row's positive is
+      a false negative for this row and is masked out (popular items collide
+      often at B=1024 over a ~20K-item catalogue).
+    """
+    logits = scale * (user_emb @ item_emb.T)  # (B, B)
+    if log_q is not None:
+        logits = logits - log_q[item_ids].unsqueeze(0)
+
+    same_item = item_ids.unsqueeze(0) == item_ids.unsqueeze(1)
+    off_diagonal = ~torch.eye(len(item_ids), dtype=torch.bool, device=item_ids.device)
+    logits = logits.masked_fill(same_item & off_diagonal, float("-inf"))
+
+    labels = torch.arange(len(item_ids), device=item_ids.device)
+    return F.cross_entropy(logits, labels)
+
+
 def bpr_loss(
     pos_scores: torch.Tensor,
     neg_scores: torch.Tensor,
