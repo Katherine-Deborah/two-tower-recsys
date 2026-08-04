@@ -1,9 +1,72 @@
 import math
 
+import numpy as np
 import torch
-import torch.nn.functional as F
 
 from src.model import TwoTowerModel
+
+
+@torch.no_grad()
+def evaluate_factors(
+    user_factors: torch.Tensor,
+    item_factors: torch.Tensor,
+    test_users: torch.Tensor,
+    test_items: torch.Tensor,
+    k: int = 10,
+    exclude_train: dict[int, np.ndarray] | None = None,
+    batch_size: int = 2048,
+) -> dict[str, float]:
+    """
+    Vectorised leave-one-out evaluation for any factor model.
+
+    Scores every test user against every item in one matmul per batch,
+    masks each user's known train positives, then computes the rank of the
+    held-out item as 1 + (number of items scored above it). No top-k sort,
+    no per-user Python loop over items.
+
+    Works for the Two-Tower model, ALS factors, or a popularity baseline
+    (constant user factor x item popularity).
+
+    Returns HR@K, NDCG@K, MRR (all truncated at K).
+    """
+    device = item_factors.device
+    n = len(test_users)
+    hits = ndcgs = rrs = 0.0
+
+    for start in range(0, n, batch_size):
+        users = test_users[start : start + batch_size].to(device)
+        targets = test_items[start : start + batch_size].to(device)
+
+        scores = user_factors[users] @ item_factors.T  # (B, n_items)
+        # Target score BEFORE masking, so a target accidentally present in the
+        # exclude set can never be masked out of its own evaluation.
+        target_scores = scores.gather(1, targets.unsqueeze(1))  # (B, 1)
+
+        if exclude_train:
+            rows, cols = [], []
+            for i, uid in enumerate(users.tolist()):
+                seen = exclude_train.get(uid)
+                if seen is not None and len(seen):
+                    rows.append(np.full(len(seen), i))
+                    cols.append(seen)
+            if rows:
+                row_idx = torch.from_numpy(np.concatenate(rows)).to(device)
+                col_idx = torch.from_numpy(np.concatenate(cols)).to(device)
+                scores[row_idx, col_idx] = float("-inf")
+
+        ranks = (scores > target_scores).sum(dim=1) + 1  # (B,), 1-indexed
+        in_top_k = ranks <= k
+        r = ranks[in_top_k].float()
+
+        hits += in_top_k.sum().item()
+        ndcgs += (1.0 / torch.log2(r + 1)).sum().item()
+        rrs += (1.0 / r).sum().item()
+
+    return {
+        f"HR@{k}": hits / n,
+        f"NDCG@{k}": ndcgs / n,
+        "MRR": rrs / n,
+    }
 
 
 @torch.no_grad()
@@ -13,61 +76,44 @@ def evaluate(
     test_items: torch.Tensor,
     all_item_embeddings: torch.Tensor,
     k: int = 10,
-    exclude_train: dict[int, set] | None = None,
+    exclude_train: dict[int, np.ndarray] | None = None,
+    batch_size: int = 2048,
 ) -> dict[str, float]:
-    """
-    Leave-one-out evaluation.
-
-    For each user, score all items, mask out known positives from train,
-    then check if the held-out test item lands in top-K.
-
-    Returns HR@K, NDCG@K, MRR.
-    """
+    """Leave-one-out evaluation of a TwoTowerModel against the full catalogue."""
     model.eval()
     device = all_item_embeddings.device
 
-    test_users = test_users.to(device)
-    test_items = test_items.to(device)
+    # Encode all users once (cheap: n_users x embed_dim), then rank in batches
+    all_users = torch.arange(model.n_users, device=device)
+    user_factors = torch.cat(
+        [
+            model.user_embedding(all_users[i : i + 8192])
+            for i in range(0, model.n_users, 8192)
+        ]
+    )
 
-    hits, ndcgs, rrs = [], [], []
+    return evaluate_factors(
+        user_factors,
+        all_item_embeddings,
+        test_users,
+        test_items,
+        k=k,
+        exclude_train=exclude_train,
+        batch_size=batch_size,
+    )
 
-    for i in range(len(test_users)):
-        user_id = test_users[i].item()
-        target_item = test_items[i].item()
 
-        user_emb = model.user_embedding(test_users[i].unsqueeze(0))  # (1, D)
-        scores = (user_emb @ all_item_embeddings.T).squeeze(0)       # (n_items,)
-
-        # Mask known train positives to -inf
-        if exclude_train and user_id in exclude_train:
-            for pos in exclude_train[user_id]:
-                if pos != target_item:
-                    scores[pos] = float("-inf")
-
-        _, top_k_indices = torch.topk(scores, k)
-        top_k = top_k_indices.tolist()
-
-        if target_item in top_k:
-            rank = top_k.index(target_item) + 1  # 1-indexed
-            hits.append(1.0)
-            ndcgs.append(1.0 / math.log2(rank + 1))
-            rrs.append(1.0 / rank)
-        else:
-            hits.append(0.0)
-            ndcgs.append(0.0)
-            rrs.append(0.0)
-
+def build_exclude_train(train_df) -> dict[int, np.ndarray]:
+    """user_idx -> array of train item_idx, for masking known positives in eval."""
     return {
-        f"HR@{k}": sum(hits) / len(hits),
-        f"NDCG@{k}": sum(ndcgs) / len(ndcgs),
-        "MRR": sum(rrs) / len(rrs),
+        u: g.values for u, g in train_df.groupby("user_idx")["item_idx"]
     }
 
 
 def random_baseline_metrics(n_items: int, k: int = 10) -> dict[str, float]:
     """Theoretical random-recommendation baseline."""
     hr = k / n_items
-    # E[NDCG] ≈ E[1/log2(rank+1)] for uniform rank
+    # E[NDCG] approx E[1/log2(rank+1)] for uniform rank
     ndcg = sum(1.0 / math.log2(r + 2) for r in range(k)) / n_items
-    mrr = sum(1.0 / r for r in range(1, n_items + 1)) / n_items
+    mrr = sum(1.0 / r for r in range(1, k + 1)) / n_items
     return {f"HR@{k}": hr, f"NDCG@{k}": ndcg, "MRR": mrr}

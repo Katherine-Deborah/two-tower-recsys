@@ -1,35 +1,43 @@
 #!/usr/bin/env bash
-# Download Amazon Reviews 2023 — Video Games 5-core subset
-# Source: https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023
-# License: CC BY 4.0 (see data/README.md)
+# Download MovieLens 25M — 25M ratings, 162K users, 62K movies
+# Source: https://grouplens.org/datasets/movielens/25m/
+# License: see data/README.md (research use permitted with citation)
 
 set -euo pipefail
 
 OUTDIR="$(dirname "$0")/raw"
 mkdir -p "$OUTDIR"
 
-echo "[download] Fetching Video Games 5-core reviews..."
+ZIP="$OUTDIR/ml-25m.zip"
 
+if [ ! -f "$ZIP" ]; then
+  echo "[download] Fetching MovieLens 25M (~250MB)..."
+  curl -L --fail -o "$ZIP" https://files.grouplens.org/datasets/movielens/ml-25m.zip
+else
+  echo "[download] $ZIP already exists, skipping download."
+fi
+
+echo "[download] Extracting..."
+unzip -o -q "$ZIP" -d "$OUTDIR"
+
+echo "[download] Converting CSV -> parquet..."
 python - <<'EOF'
-from datasets import load_dataset
 import pandas as pd
-import os
 
-out = "data/raw"
-os.makedirs(out, exist_ok=True)
+raw = "data/raw"
 
-reviews = load_dataset(
-    "McAuley-Lab/Amazon-Reviews-2023",
-    "raw_review_Video_Games",
-    split="full",
-    trust_remote_code=True,
+ratings = pd.read_csv(
+    f"{raw}/ml-25m/ratings.csv",
+    dtype={"userId": str, "movieId": str, "rating": "float32", "timestamp": "int64"},
 )
+ratings = ratings.rename(columns={"userId": "user_id", "movieId": "item_id"})
+ratings.to_parquet(f"{raw}/movielens.parquet", index=False)
+print(f"Saved {len(ratings):,} ratings -> {raw}/movielens.parquet")
 
-df = reviews.to_pandas()
-df.to_parquet(f"{out}/reviews.parquet", index=False)
-print(f"Saved {len(df):,} reviews → {out}/reviews.parquet")
-print(f"Columns: {list(df.columns)}")
-print(df.dtypes)
+movies = pd.read_csv(f"{raw}/ml-25m/movies.csv", dtype={"movieId": str})
+movies = movies.rename(columns={"movieId": "item_id"})
+movies.to_parquet(f"{raw}/movies.parquet", index=False)
+print(f"Saved {len(movies):,} movies -> {raw}/movies.parquet")
 EOF
 
 echo "[download] Done."

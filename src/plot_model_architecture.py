@@ -3,9 +3,8 @@ Generates a clean draw.io-style model architecture diagram.
 Run: python -m src.plot_model_architecture
 """
 
-import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+from matplotlib.patches import FancyBboxPatch
 
 # ── Colour palette ────────────────────────────────────────────────────────────
 C_HEADER   = "#1565C0"   # dark blue  – tower headers

@@ -1,13 +1,16 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
 class Config:
     # Data
-    data_path: str = "data/raw/reviews_5core.parquet"
-    min_interactions: int = 5  # 5-core filter (already satisfied by dataset)
+    data_path: str = "data/raw/movielens.parquet"
+    movies_path: str = "data/raw/movies.parquet"  # item_id -> title, genres
+    min_rating: float = 4.0  # treat ratings >= this as positive implicit feedback
+    min_interactions: int = 5  # iterative k-core filter on users AND items
+    sample_users: int | None = None  # subsample users for quick experiments (None = all)
     negative_samples: int = 4  # negatives per positive in training
-    train_split: float = 0.8  # leave-one-out: last=test, second-to-last=val
+    use_content_features: bool = True  # multi-hot genre features in the item tower
 
     # Model
     embedding_dim: int = 64
@@ -23,6 +26,7 @@ class Config:
 
     # Evaluation
     top_k: int = 10
+    eval_batch_size: int = 2048
 
     # MLflow
     mlflow_tracking_uri: str = "mlruns"
@@ -31,6 +35,7 @@ class Config:
     # Artifacts
     model_dir: str = "artifacts/models"
     mappings_dir: str = "artifacts/mappings"
+    n_popular_items: int = 500  # popularity list saved for cold-start fallback
 
     # Reproducibility
     seed: int = 42

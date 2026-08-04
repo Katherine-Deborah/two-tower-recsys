@@ -1,9 +1,5 @@
-import json
-from pathlib import Path
-from unittest.mock import patch
 
 import pytest
-import torch
 from fastapi.testclient import TestClient
 
 from api import dependencies as state
@@ -37,6 +33,9 @@ def mock_model_state(monkeypatch):
     state.ID2ITEM = id2item
     state.ALL_ITEM_EMB = all_emb
     state.MODEL_VERSION = "test-v0"
+    state.ITEM_TITLES = {f"I{i:03d}": f"Movie {i}" for i in range(N_ITEMS)}
+    state.POPULAR_ITEMS = [f"I{i:03d}" for i in range(N_ITEMS)]
+    state.USER_HISTORY = {0: [0, 1, 2]}  # U000 has seen items I000-I002
 
     yield
 
@@ -45,6 +44,9 @@ def mock_model_state(monkeypatch):
     state.ITEM2ID = {}
     state.ID2ITEM = {}
     state.ALL_ITEM_EMB = None
+    state.ITEM_TITLES = {}
+    state.POPULAR_ITEMS = []
+    state.USER_HISTORY = {}
 
 
 @pytest.fixture
@@ -85,14 +87,49 @@ def test_recommend_ranks_are_sequential(client):
     assert ranks == list(range(1, 11))
 
 
-def test_recommend_unknown_user_returns_404(client):
+def test_recommend_unknown_user_gets_popularity_fallback(client):
+    resp = client.post("/recommend", json={"user_id": "UNKNOWN_XYZ", "top_k": 5})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["strategy"] == "popularity_fallback"
+    assert len(body["recommendations"]) == 5
+    # Fallback recommends the most popular items in order
+    assert body["recommendations"][0]["item_id"] == "I000"
+
+
+def test_recommend_unknown_user_404_without_fallback(client):
+    state.POPULAR_ITEMS = []
     resp = client.post("/recommend", json={"user_id": "UNKNOWN_XYZ", "top_k": 5})
     assert resp.status_code == 404
+
+
+def test_recommend_excludes_seen_items(client):
+    # U000's history is items I000-I002; with only 40 items and top_k=40
+    # impossible, use top_k=37 (40 - 3 seen) and assert none of the seen appear
+    resp = client.post("/recommend", json={"user_id": "U000", "top_k": 37})
+    assert resp.status_code == 200
+    rec_ids = {r["item_id"] for r in resp.json()["recommendations"]}
+    assert rec_ids.isdisjoint({"I000", "I001", "I002"})
+
+
+def test_recommend_can_include_seen_when_disabled(client):
+    resp = client.post(
+        "/recommend", json={"user_id": "U000", "top_k": 40, "exclude_seen": False}
+    )
+    rec_ids = {r["item_id"] for r in resp.json()["recommendations"]}
+    assert {"I000", "I001", "I002"} <= rec_ids  # all items returned, seen included
+
+
+def test_recommend_includes_titles(client):
+    resp = client.post("/recommend", json={"user_id": "U002", "top_k": 3})
+    for rec in resp.json()["recommendations"]:
+        assert rec["title"] is not None
 
 
 def test_recommend_latency_field_present(client):
     resp = client.post("/recommend", json={"user_id": "U002", "top_k": 3})
     assert "latency_ms" in resp.json()
+    assert resp.json()["strategy"] == "model"
 
 
 # ── /similar/{item_id} ────────────────────────────────────────────────────────

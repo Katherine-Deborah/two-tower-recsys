@@ -2,40 +2,43 @@
 
 ## Source
 
-**Amazon Reviews 2023 — Video Games (5-core subset)**
-- Repository: [McAuley-Lab/Amazon-Reviews-2023](https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023)
-- License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
-- Paper: *Towards Open-World Recommendation with Knowledge Augmentation from Large Language Models* (McAuley Lab, UCSD, 2023)
+**MovieLens 25M**
+- Homepage: [grouplens.org/datasets/movielens/25m](https://grouplens.org/datasets/movielens/25m/)
+- License: research use permitted with citation; redistribution of the raw data is not
+- Citation: F. Maxwell Harper and Joseph A. Konstan. 2015. *The MovieLens Datasets: History and Context.* ACM TiiS 5, 4.
 
-## Stats (Video Games 5-core)
+## Stats (raw)
 
 | Metric | Value |
 |--------|-------|
-| Reviews | 857,517 |
-| Users | 98,908 |
-| Items (ASINs) | 26,355 |
-| Sparsity | 99.97% |
-| Rating scale | 1–5 stars |
-| Date range | 1999–2023 |
-| Avg reviews / user | 8.7 (median 6) |
-| Avg reviews / item | 32.5 (median 12) |
+| Ratings | 25,000,095 |
+| Users | 162,541 |
+| Movies | 62,423 |
+| Rating scale | 0.5–5.0 (half-star steps) |
+| Date range | 1995–2019 |
 
-5-core means every user and item has at least 5 reviews.
+The training pipeline converts explicit ratings to **implicit feedback**: ratings >= 4.0
+count as a positive interaction, then an iterative 5-core filter keeps only users and
+items with at least 5 interactions.
 
-## Schema
+## Schema (after `download.sh` conversion)
+
+`data/raw/movielens.parquet`:
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `rating` | float | 1.0–5.0 star rating |
-| `title` | str | Review title |
-| `text` | str | Review body |
-| `images` | list | Review images (URLs) |
-| `asin` | str | Item ASIN (Amazon Standard ID) |
-| `parent_asin` | str | Parent product ASIN |
-| `user_id` | str | Anonymised user ID |
-| `timestamp` | int | Unix milliseconds |
-| `helpful_vote` | int | # helpful votes |
-| `verified_purchase` | bool | Verified purchase flag |
+| `user_id` | str | MovieLens user ID |
+| `item_id` | str | MovieLens movie ID |
+| `rating` | float | 0.5–5.0 star rating |
+| `timestamp` | int | Unix seconds |
+
+`data/raw/movies.parquet`:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `item_id` | str | MovieLens movie ID |
+| `title` | str | Movie title with year |
+| `genres` | str | Pipe-separated genres |
 
 ## Download
 
@@ -43,4 +46,5 @@
 bash data/download.sh
 ```
 
-This saves `data/raw/reviews.parquet`. The raw data file is **not** committed to git (see `.gitignore`).
+This saves `data/raw/movielens.parquet` and `data/raw/movies.parquet`.
+Raw data files are **not** committed to git (see `.gitignore`).

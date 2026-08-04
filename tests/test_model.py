@@ -1,6 +1,5 @@
 import pytest
 import torch
-import torch.nn.functional as F
 
 from src.model import TwoTowerModel, bpr_loss
 
@@ -63,6 +62,51 @@ def test_save_load(small_model, tmp_path):
     assert torch.allclose(small_model(users, items), loaded(users, items))
 
 
+def test_item_tower_incorporates_content_features():
+    """Same item ID, different genre features -> different embedding."""
+    torch.manual_seed(0)
+    n_items, n_genres = 10, 4
+    item_features = torch.zeros(n_items, n_genres)
+    item_features[0] = torch.tensor([1.0, 0.0, 0.0, 0.0])
+    item_features[1] = torch.tensor([0.0, 0.0, 0.0, 1.0])
+
+    model = TwoTowerModel(n_users=5, n_items=n_items, embed_dim=8, hidden_dim=16,
+                           item_features=item_features)
+    model.eval()
+
+    emb0 = model.item_embedding(torch.tensor([0]))
+    emb1 = model.item_embedding(torch.tensor([1]))
+    assert not torch.allclose(emb0, emb1)
+
+
+def test_all_item_embeddings_uses_content_features():
+    n_items, n_genres = 6, 3
+    item_features = torch.rand(n_items, n_genres)
+    model = TwoTowerModel(n_users=4, n_items=n_items, embed_dim=8, hidden_dim=16,
+                           item_features=item_features)
+    model.eval()
+    embs = model.all_item_embeddings()
+    assert embs.shape == (n_items, 8)
+
+
+def test_model_without_content_features_is_unaffected(small_model):
+    """Default (no item_features) keeps the old ID-only behaviour."""
+    assert small_model.item_features is None
+    assert small_model.n_item_features == 0
+
+
+def test_logit_scale_applied_only_in_loss(small_model):
+    """forward() stays raw cosine in [-1, 1]; scale() is a separate learnable factor."""
+    users = torch.randint(0, 50, (8,))
+    items = torch.randint(0, 100, (8,))
+    scores = small_model(users, items)
+    assert (scores >= -1.0 - 1e-5).all() and (scores <= 1.0 + 1e-5).all()
+
+    scale = small_model.scale()
+    assert scale.item() == pytest.approx(10.0, rel=1e-3)  # exp(log(10)) at init
+    assert scale.requires_grad
+
+
 def test_bpr_loss_decreases():
     """BPR loss should be lower when pos > neg."""
     pos_scores = torch.tensor([2.0, 1.5, 1.0])
@@ -79,7 +123,8 @@ def test_bpr_loss_backward():
 
     pos_scores = model(users, pos_items)
     neg_scores = model(users.repeat_interleave(3), neg_items.view(-1)).view(4, 3)
-    loss = bpr_loss(pos_scores, neg_scores)
+    scale = model.scale()  # mirrors src/train.py's training-loop usage
+    loss = bpr_loss(pos_scores * scale, neg_scores * scale)
     loss.backward()
 
     # Gradients should exist

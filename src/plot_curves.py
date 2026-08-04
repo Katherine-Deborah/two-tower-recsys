@@ -5,9 +5,9 @@ Usage: python -m src.plot_curves
 import os
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import matplotlib.ticker as mticker
 import mlflow
 
 from src.config import Config
@@ -107,7 +107,7 @@ def plot_all_runs(out_dir: str = "images") -> None:
 
     ax.axhline(0.0004, color="#6b7280", linewidth=1, linestyle=":", label="Random baseline")
     ax.set_xlabel("Epoch", fontsize=11)
-    ax.set_ylabel(f"HR@10", fontsize=11)
+    ax.set_ylabel("HR@10", fontsize=11)
     ax.set_title("Experiment Comparison — Validation HR@10", fontsize=12, fontweight="bold")
     ax.legend(fontsize=9)
 

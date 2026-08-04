@@ -77,24 +77,51 @@ def health():
 @app.post("/recommend", response_model=RecommendResponse)
 def post_recommendations(req: RecommendRequest):
     """Get top-K recommendations for a user (POST with JSON body)."""
-    return _recommend(req.user_id, req.top_k)
+    return _recommend(req.user_id, req.top_k, req.exclude_seen)
 
 
 @app.get("/recommend/{user_id}", response_model=RecommendResponse)
-def get_recommendations(user_id: str, top_k: int = 10):
+def get_recommendations(user_id: str, top_k: int = 10, exclude_seen: bool = True):
     """Get top-K recommendations for a user (REST-style GET)."""
-    return _recommend(user_id, top_k)
+    return _recommend(user_id, top_k, exclude_seen)
 
 
-def _recommend(user_id: str, top_k: int) -> RecommendResponse:
+def _popularity_fallback(user_id: str, top_k: int, t0: float) -> RecommendResponse:
+    """Cold-start: recommend globally popular items to users the model doesn't know."""
+    n = len(state.POPULAR_ITEMS)
+    recs = [
+        Item(
+            item_id=item_id,
+            score=round(1.0 - rank / max(n, 1), 6),  # monotone popularity proxy
+            rank=rank + 1,
+            title=state.ITEM_TITLES.get(item_id),
+        )
+        for rank, item_id in enumerate(state.POPULAR_ITEMS[:top_k])
+    ]
+    latency_ms = (time.perf_counter() - t0) * 1000
+    logger.info("recommend user=%s cold-start fallback latency_ms=%.1f", user_id, latency_ms)
+    return RecommendResponse(
+        user_id=user_id,
+        recommendations=recs,
+        model_version=state.MODEL_VERSION,
+        latency_ms=round(latency_ms, 2),
+        strategy="popularity_fallback",
+    )
+
+
+def _recommend(user_id: str, top_k: int, exclude_seen: bool = True) -> RecommendResponse:
     if state.MODEL is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
+    t0 = time.perf_counter()
+
     if user_id not in state.USER2ID:
         UNKNOWN_USERS_TOTAL.inc()
+        if state.POPULAR_ITEMS:
+            return _popularity_fallback(user_id, top_k, t0)
         raise HTTPException(status_code=404, detail=f"Unknown user_id: {user_id!r}")
 
-    t0 = time.perf_counter()
+    exclude_items = state.USER_HISTORY.get(state.USER2ID[user_id]) if exclude_seen else None
     recs = recommend(
         user_id,
         state.MODEL,
@@ -102,6 +129,8 @@ def _recommend(user_id: str, top_k: int) -> RecommendResponse:
         state.ID2ITEM,
         state.ALL_ITEM_EMB,
         top_k,
+        exclude_items=exclude_items,
+        item_titles=state.ITEM_TITLES,
     )
     latency_s = time.perf_counter() - t0
 
@@ -135,6 +164,7 @@ def get_similar(item_id: str, top_k: int = 10):
         state.ID2ITEM,
         state.ALL_ITEM_EMB,
         top_k,
+        item_titles=state.ITEM_TITLES,
     )
     latency_s = time.perf_counter() - t0
 

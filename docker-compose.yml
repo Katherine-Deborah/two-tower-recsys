@@ -21,8 +21,9 @@ services:
     volumes:
       - ${ARTIFACTS_PATH:-./artifacts}:/app/artifacts:ro
     environment:
-      - MODEL_PATH=artifacts/models/two-tower-v3.pt
-      - MAPPINGS_PATH=artifacts/mappings/two-tower-v3_mappings.json
+      - MODEL_PATH=artifacts/models/two-tower-v1.pt
+      - MAPPINGS_PATH=artifacts/mappings/two-tower-v1_mappings.json
+      - HISTORY_PATH=artifacts/mappings/two-tower-v1_history.parquet
     depends_on:
       - mlflow
     healthcheck:
