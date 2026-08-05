@@ -3,9 +3,11 @@ Live demo for the Two-Tower MovieLens recommender.
 Full training/eval code: https://github.com/Katherine-Deborah/recommendation-system
 """
 
+import difflib
 import random
 
 import gradio as gr
+import spaces
 
 from src.inference import load_model_and_mappings, load_user_history, recommend, similar_items
 
@@ -23,7 +25,7 @@ user_history = load_user_history(HISTORY_PATH)
 
 title2id = {title: item_id for item_id, title in item_titles.items()}
 movie_choices = sorted(title2id.keys())
-sample_user_ids = random.sample(list(user2id.keys()), 5)
+all_user_ids = list(user2id.keys())
 
 POPULARITY_NOTE = (
     "⚠️ Unrecognised user ID — falling back to the most popular movies "
@@ -38,6 +40,23 @@ def _rows(results: list[dict]) -> list[list]:
     ]
 
 
+def _watched_summary(user_id: str, k: int = 5) -> str:
+    """A short, human-readable sample of what this user actually watched in training data."""
+    item_idxs = user_history.get(user2id[user_id], [])
+    if not item_idxs:
+        return ""
+    sample = random.sample(item_idxs, min(k, len(item_idxs)))
+    titles = [item_titles.get(id2item[i], id2item[i]) for i in sample]
+    extra = len(item_idxs) - len(titles)
+    tail = f", and {extra} more" if extra > 0 else ""
+    return f"has watched **{len(item_idxs)}** movies in the training set, including {', '.join(titles)}{tail}"
+
+
+def random_user_id() -> str:
+    return random.choice(all_user_ids)
+
+
+@spaces.GPU
 def get_recommendations(user_id: str, top_k: int, exclude_seen: bool):
     user_id = (user_id or "").strip()
     if user_id not in user2id:
@@ -62,13 +81,52 @@ def get_recommendations(user_id: str, top_k: int, exclude_seen: bool):
         exclude_items=exclude,
         item_titles=item_titles,
     )
-    return _rows(results), f"Personalised recommendations for user `{user_id}`."
+    summary = _watched_summary(user_id)
+    note = f"User `{user_id}` {summary} → here's what the model recommends next:" if summary else (
+        f"Recommendations for user `{user_id}`."
+    )
+    return _rows(results), note
 
 
+def _resolve_movie(query: str) -> tuple[str | None, str | None]:
+    """
+    Resolve typed or selected text to an exact movie title.
+
+    Tries an exact match, then case-insensitive, then substring, then fuzzy
+    spelling — so a free-typed title doesn't have to exactly match the dropdown.
+    Returns (resolved_title, error_message); exactly one is None.
+    """
+    query = (query or "").strip()
+    if not query:
+        return None, "Type or pick a movie title."
+    if query in title2id:
+        return query, None
+
+    lower_query = query.lower()
+    exact_ci = [t for t in movie_choices if t.lower() == lower_query]
+    if exact_ci:
+        return exact_ci[0], None
+
+    substring_matches = [t for t in movie_choices if lower_query in t.lower()]
+    if len(substring_matches) == 1:
+        return substring_matches[0], None
+    if substring_matches:
+        shown = ", ".join(substring_matches[:5])
+        more = f" (+{len(substring_matches) - 5} more)" if len(substring_matches) > 5 else ""
+        return None, f'Multiple movies match "{query}" — be more specific: {shown}{more}'
+
+    close = difflib.get_close_matches(query, movie_choices, n=5, cutoff=0.6)
+    if close:
+        return None, f'No exact match for "{query}". Did you mean: {", ".join(close)}?'
+    return None, f'No movie found matching "{query}".'
+
+
+@spaces.GPU
 def get_similar(movie_title: str, top_k: int):
-    if not movie_title or movie_title not in title2id:
-        return [], "Pick a movie from the dropdown."
-    item_id = title2id[movie_title]
+    resolved, error = _resolve_movie(movie_title)
+    if resolved is None:
+        return [], error
+    item_id = title2id[resolved]
     results = similar_items(
         item_id=item_id,
         item2id=item2id,
@@ -77,12 +135,12 @@ def get_similar(movie_title: str, top_k: int):
         top_k=int(top_k),
         item_titles=item_titles,
     )
-    return _rows(results), f"Movies most similar to **{movie_title}** by embedding cosine similarity."
+    return _rows(results), f"Movies most similar to **{resolved}** by embedding cosine similarity."
 
 
 with gr.Blocks(title="Two-Tower MovieLens Recommender") as demo:
     gr.Markdown(
-        f"""
+        """
         # 🎬 Two-Tower MovieLens Recommender
 
         Retrieval model trained from scratch on **MovieLens 25M** (160,770 users, 19,935 movies,
@@ -92,26 +150,40 @@ with gr.Blocks(title="Two-Tower MovieLens Recommender") as demo:
         factorisation (0.0856); see the
         [README](https://github.com/Katherine-Deborah/recommendation-system) for the full
         results writeup and the training bugs diagnosed along the way.
-
-        Try a sample user ID: `{"`, `".join(sample_user_ids)}`
         """
     )
 
     with gr.Tab("Recommend for a user"):
+        gr.Markdown(
+            "This tab replays retrieval for **real, anonymised MovieLens users from the "
+            "training set** — it's not a live \"tell us your taste\" demo, it's the same "
+            "user embeddings the model was evaluated on. Don't have a user ID handy? "
+            "Hit **🎲 Surprise me** for a random one."
+        )
         with gr.Row():
             user_input = gr.Textbox(label="User ID", placeholder="e.g. 42")
             top_k_1 = gr.Slider(1, 20, value=10, step=1, label="Top K")
             exclude_seen = gr.Checkbox(value=True, label="Exclude already-seen movies")
-        recommend_btn = gr.Button("Get Recommendations", variant="primary")
+        with gr.Row():
+            recommend_btn = gr.Button("Get Recommendations", variant="primary")
+            surprise_btn = gr.Button("🎲 Surprise me")
         note_1 = gr.Markdown()
         table_1 = gr.Dataframe(headers=["Rank", "Title", "Score"], label="Recommendations")
         recommend_btn.click(
             get_recommendations, [user_input, top_k_1, exclude_seen], [table_1, note_1]
         )
+        surprise_btn.click(random_user_id, None, user_input).then(
+            get_recommendations, [user_input, top_k_1, exclude_seen], [table_1, note_1]
+        )
 
     with gr.Tab("Find similar movies"):
         with gr.Row():
-            movie_input = gr.Dropdown(choices=movie_choices, label="Movie", filterable=True)
+            movie_input = gr.Dropdown(
+                choices=movie_choices,
+                label="Movie (type to search, or enter your own title)",
+                filterable=True,
+                allow_custom_value=True,
+            )
             top_k_2 = gr.Slider(1, 20, value=10, step=1, label="Top K")
         similar_btn = gr.Button("Find Similar", variant="primary")
         note_2 = gr.Markdown()
