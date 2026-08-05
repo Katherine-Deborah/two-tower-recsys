@@ -5,10 +5,12 @@
 > 0.0883 vs 0.0856), experiment tracking with MLflow, FastAPI serving with cold-start
 > fallback, data validation, monitoring, and CI/CD.
 
-[![CI](https://github.com/Katherine-Deborah/recommendation-system/actions/workflows/ci.yml/badge.svg)](https://github.com/Katherine-Deborah/recommendation-system/actions/workflows/ci.yml)
+[![CI](https://github.com/Katherine-Deborah/two-tower-recsys/actions/workflows/ci.yml/badge.svg)](https://github.com/Katherine-Deborah/two-tower-recsys/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Docker](https://img.shields.io/badge/docker-ready-blue)
+
+**🚀 [Try the live demo on Hugging Face Spaces](https://huggingface.co/spaces/ahohpotato/two-tower-recsys)** — recommend for a real user or find similar movies, no setup required.
 
 ---
 
@@ -16,8 +18,8 @@
 
 **Option A — local**
 ```bash
-git clone https://github.com/Katherine-Deborah/recommendation-system
-cd recommendation-system
+git clone https://github.com/Katherine-Deborah/two-tower-recsys
+cd two-tower-recsys
 python3.12 -m venv .venv && source .venv/bin/activate
 make install
 make data        # downloads MovieLens 25M (~250MB) and converts to parquet
@@ -60,7 +62,7 @@ flowchart LR
 ## Project Structure
 
 ```
-recommendation-system/
+two-tower-recsys/
 ├── data/
 │   ├── download.sh          # fetch MovieLens 25M, convert to parquet
 │   └── README.md

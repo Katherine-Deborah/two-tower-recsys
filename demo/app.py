@@ -1,6 +1,6 @@
 """
 Live demo for the Two-Tower MovieLens recommender.
-Full training/eval code: https://github.com/Katherine-Deborah/recommendation-system
+Full training/eval code: https://github.com/Katherine-Deborah/two-tower-recsys
 """
 
 import difflib
@@ -148,7 +148,7 @@ with gr.Blocks(title="Two-Tower MovieLens Recommender") as demo:
         (logQ-corrected), learnable temperature, and multi-hot genre features in the item tower.
         Test HR@10 = **0.0883** — beats both the popularity baseline (0.0474) and ALS matrix
         factorisation (0.0856); see the
-        [README](https://github.com/Katherine-Deborah/recommendation-system) for the full
+        [README](https://github.com/Katherine-Deborah/two-tower-recsys) for the full
         results writeup and the training bugs diagnosed along the way.
         """
     )

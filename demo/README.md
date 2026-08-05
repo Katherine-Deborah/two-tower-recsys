@@ -12,4 +12,4 @@ license: mit
 
 Live demo of a Two-Tower retrieval model trained from scratch on MovieLens 25M.
 Full training/eval pipeline, honest results writeup, and MLOps setup (MLflow, FastAPI,
-CI, monitoring): https://github.com/Katherine-Deborah/recommendation-system
+CI, monitoring): https://github.com/Katherine-Deborah/two-tower-recsys
