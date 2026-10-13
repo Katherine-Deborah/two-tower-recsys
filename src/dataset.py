@@ -88,6 +88,44 @@ def build_item_genre_features(item2id: dict[str, int], movies: pd.DataFrame) -> 
     return torch.from_numpy(features)
 
 
+def build_item_genome_features(item2id: dict[str, int], genome: pd.DataFrame) -> torch.Tensor:
+    """
+    Tag-genome relevance matrix aligned with item2id, shape (n_items, n_tags + 1).
+
+    `genome` is the long-form genome-scores table (item_id, tag_id, relevance).
+    The genome only covers part of the catalogue, so the last column flags
+    whether the item has genome data at all — uncovered items get an all-zero
+    row, which the flag lets the tower tell apart from "every tag irrelevant".
+    """
+    wide = genome.pivot(index="item_id", columns="tag_id", values="relevance")
+    items = sorted(item2id, key=item2id.get)
+    covered = wide.index.intersection(items)
+
+    features = np.zeros((len(items), wide.shape[1] + 1), dtype=np.float32)
+    rows = [item2id[i] for i in covered]
+    features[rows, :-1] = wide.loc[covered].to_numpy(dtype=np.float32)
+    features[rows, -1] = 1.0
+
+    return torch.from_numpy(features)
+
+
+def build_user_history(train_df: pd.DataFrame, n_users: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Flat per-user watch sequences for the history-based user tower.
+
+    Returns (seq, start): `seq` is every train item_idx ordered by user then
+    time, and user u's sequence is seq[start[u]:start[u + 1]]. `train_df` must
+    already be sorted by (user_idx, timestamp), so that row i of the frame is
+    position i of `seq` — the training loop relies on that to give each example
+    only the items watched before it.
+    """
+    assert train_df["user_idx"].is_monotonic_increasing, "sort train_df by (user_idx, timestamp)"
+    seq = torch.from_numpy(train_df["item_idx"].to_numpy(dtype=np.int32))
+    counts = np.bincount(train_df["user_idx"].to_numpy(), minlength=n_users)
+    start = torch.from_numpy(np.concatenate([[0], np.cumsum(counts)]).astype(np.int64))
+    return seq, start
+
+
 def build_mappings(df: pd.DataFrame) -> tuple[dict, dict, dict, dict]:
     users = sorted(df["user_id"].unique())
     items = sorted(df["item_id"].unique())
@@ -125,10 +163,11 @@ def split_interactions(
 
 class RecDataset(Dataset):
     """
-    Returns (user_idx, pos_item_idx, neg_item_idxs) for BPR training, or just
-    (user_idx, pos_item_idx) when n_negatives=0 (in-batch negatives mode, where
-    the other positives in each batch serve as negatives and no sampling is
-    needed at all).
+    Returns (user_idx, pos_item_idx, neg_item_idxs) for BPR training, or
+    (user_idx, pos_item_idx, row) when n_negatives=0 (in-batch negatives mode,
+    where the other positives in each batch serve as negatives and no sampling
+    is needed at all). `row` is the example's row in `interactions`, which the
+    history-based user tower uses to look up what the user watched before it.
 
     When sampling, negatives are drawn proportional to item popularity^0.75
     (the word2vec/BPR negative-sampling smoothing exponent), not uniformly.
@@ -173,7 +212,7 @@ class RecDataset(Dataset):
 
     def __getitem__(self, idx: int):
         if self.n_negatives == 0:
-            return self.users[idx], self.items[idx]
+            return self.users[idx], self.items[idx], idx
 
         user = self.users[idx].item()
         pos = self.items[idx].item()

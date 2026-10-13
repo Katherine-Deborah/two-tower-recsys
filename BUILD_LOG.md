@@ -475,6 +475,82 @@ on one uvicorn worker (queueing-dominated past that). Table added to the README.
 
 ---
 
+## 2026-10-13 — Watch-history user tower: +60% HR@10; genome features: no measurable gain
+
+### Context
+
+Two inputs had never been tried. The user tower was an ID lookup only, although the
+evaluation asks what a user watches *next* — a static embedding weighs a movie watched
+years ago the same as one watched yesterday. And `genome-scores.csv` (1,128 tag-relevance
+scores per movie) had sat unused in the MovieLens zip while the item tower got only 19
+genre flags.
+
+### Implementation
+
+- **Watch history in the user tower** (`--history-len N`, `Config.history_len`): the
+  mean item-ID embedding of the user's last N watched movies is concatenated onto the
+  user ID embedding before the tower's MLP, reusing the `feature_dim` slot `Tower`
+  already had. The embeddings are the item tower's own table, so no new parameters
+  beyond a wider first layer.
+- **No target leakage**: `build_user_history()` (`src/dataset.py`) lays every user's
+  train items out as one flat, time-ordered sequence, registered on the model as buffers.
+  `RecDataset` hands each example's row index to the model as its position in that
+  sequence, and `_history_feat()` only reads items strictly before it. Eval and serving
+  pass no position, so the window ends at the user's last train item. A unit test
+  asserts that changing the target or any later item leaves the user embedding unchanged.
+- **In-batch path only**: the BPR path scores through `forward()`, which has no notion
+  of position, so `history_len` without `--inbatch` raises instead of silently leaking.
+- **Genome features** (`--genome`, `Config.use_genome_features`):
+  `build_item_genome_features()` pivots the scores into an `(n_items, 1128)` matrix
+  plus a coverage flag column, concatenated after the genre features. `download.sh`
+  now also converts `genome-scores.csv` to parquet.
+- Both are off by default, so earlier results still reproduce. `inference.py` rebuilds
+  the history buffers from a new `history_len` checkpoint field; older checkpoints load
+  unchanged. 3 new unit tests, 49 total passing.
+
+### Diagnostic (50K users, 10 epochs, in-batch loss)
+
+| Variant | Best val HR@10 | Test HR@10 |
+|---|---|---|
+| Baseline (ID-only user tower, genres) | 0.1109 | 0.0941 |
+| + watch history (20) | **0.1713** | **0.1358** |
+| + genome scores | 0.1134 | 0.0987 |
+| + history + genome | 0.1716 by epoch 5 (run interrupted at epoch 7) | — |
+
+The baseline reproduced the 0.1132 logged on 2026-08-03 to within noise. Genome scores
+covered 12,471 of the 13,616 movies in the sample, yet moved validation HR@10 by
++0.0025 alone and by nothing on top of history — inside the noise at 50K users. Not
+taken to a full run. The scores are also computed by GroupLens from the whole dataset,
+including the period the held-out interactions come from, so a gain would have needed
+that caveat anyway.
+
+### Full run (history only, 20 epochs)
+
+Best epoch 20, validation HR@10 0.1800, ~225–250s/epoch on a GTX 1650 Ti.
+
+| Model | HR@10 | NDCG@10 | MRR |
+|-------|-------|---------|-----|
+| ALS | 0.0856 | 0.0426 | 0.0298 |
+| Two-Tower (+ in-batch negatives) | 0.0883 | 0.0435 | 0.0301 |
+| **Two-Tower (+ watch history, 20)** | **0.1409** | **0.0722** | **0.0515** |
+
++60% HR@10 over the previous best and +65% over ALS. Unlike the genre features, the
+diagnostic did not overstate this one: it predicted 0.1358 on test and the full run gave
+0.1409. The best epoch was the last, but the final epochs gained about 0.0005 each,
+below epoch-to-epoch noise, so the curve had flattened.
+
+### Caveats and what is left
+
+- One run, one seed. The ALS and in-batch rows are the earlier recorded numbers; they
+  were not re-run in this session.
+- At test time the history stops at the user's last train movie and leaves out the
+  validation movie. That matches what ALS sees, and including it would likely help.
+- Only a window of 20 was tried, and a mean ignores order within the window.
+- The history sequences are saved inside the checkpoint, so it is larger than before.
+- The README bar chart and the `demo/` bundle still show the previous model.
+
+---
+
 ## Issues I Faced (portfolio material)
 
 1. **Python packaging landmine — `pkg_resources` removed.** Fresh Python 3.12 venv +
@@ -625,3 +701,10 @@ on one uvicorn worker (queueing-dominated past that). Table added to the README.
     external, queryable state store beats log-scraping not just for surviving session
     death, but for observability while the job runs. (`python -u` would also fix the
     log.)
+
+18. **The model wasn't being given what the evaluation asks about.** The chronological
+    split scores "what does this user watch next", but for five model generations the
+    user tower was a static ID lookup with no notion of recency — every improvement went
+    into the loss and the item side. Averaging the last 20 watched movies into the user
+    tower was worth +60% HR@10, more than any earlier change. Lesson: before tuning the
+    loss, check that the inputs carry the signal the metric rewards.

@@ -40,11 +40,20 @@ items with at least 5 interactions.
 | `title` | str | Movie title with year |
 | `genres` | str | Pipe-separated genres |
 
+`data/raw/genome_scores.parquet` (only used with `--genome`):
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `item_id` | str | MovieLens movie ID |
+| `tag_id` | int | Tag-genome tag ID (1–1128) |
+| `relevance` | float | 0–1 relevance of the tag to the movie |
+
 ## Download
 
 ```bash
 bash data/download.sh
 ```
 
-This saves `data/raw/movielens.parquet` and `data/raw/movies.parquet`.
+This saves `data/raw/movielens.parquet`, `data/raw/movies.parquet` and
+`data/raw/genome_scores.parquet`.
 Raw data files are **not** committed to git (see `.gitignore`).

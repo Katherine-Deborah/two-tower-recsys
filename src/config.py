@@ -12,6 +12,9 @@ class Config:
     negative_samples: int = 4  # negatives per positive in training (BPR path)
     use_content_features: bool = True  # multi-hot genre features in the item tower
     use_inbatch_negatives: bool = False  # sampled-softmax over in-batch negatives instead of BPR
+    genome_path: str = "data/raw/genome_scores.parquet"  # item_id, tag_id, relevance
+    use_genome_features: bool = False  # tag-genome relevance scores in the item tower
+    history_len: int = 0  # user tower sees the mean of this many recent items (0 = ID only)
 
     # Model
     embedding_dim: int = 64

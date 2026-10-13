@@ -38,6 +38,14 @@ movies = pd.read_csv(f"{raw}/ml-25m/movies.csv", dtype={"movieId": str})
 movies = movies.rename(columns={"movieId": "item_id"})
 movies.to_parquet(f"{raw}/movies.parquet", index=False)
 print(f"Saved {len(movies):,} movies -> {raw}/movies.parquet")
+
+genome = pd.read_csv(
+    f"{raw}/ml-25m/genome-scores.csv",
+    dtype={"movieId": str, "tagId": "int32", "relevance": "float32"},
+)
+genome = genome.rename(columns={"movieId": "item_id", "tagId": "tag_id"})
+genome.to_parquet(f"{raw}/genome_scores.parquet", index=False)
+print(f"Saved {len(genome):,} genome scores -> {raw}/genome_scores.parquet")
 EOF
 
 echo "[download] Done."

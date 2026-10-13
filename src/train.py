@@ -13,8 +13,10 @@ from src.config import Config
 from src.data_validation import print_validation_report, validate_interactions
 from src.dataset import (
     RecDataset,
+    build_item_genome_features,
     build_item_genre_features,
     build_mappings,
+    build_user_history,
     load_and_preprocess,
     split_interactions,
 )
@@ -63,8 +65,25 @@ def train(cfg: Config | None = None) -> dict:
         item_features = build_item_genre_features(item2id, movies_df)
         print(f"[train] item content features: {item_features.shape[1]} genres")
 
+    if cfg.use_genome_features:
+        genome = build_item_genome_features(item2id, pd.read_parquet(cfg.genome_path))
+        covered = int(genome[:, -1].sum())
+        print(f"[train] genome features: {genome.shape[1] - 1} tags, {covered:,}/{n_items:,} items covered")
+        item_features = genome if item_features is None else torch.cat([item_features, genome], dim=1)
+
     train_df, val_df, test_df = split_interactions(df, user2id, item2id)
     print(f"[train] train={len(train_df):,}  val={len(val_df):,}  test={len(test_df):,}")
+
+    history = None
+    if cfg.history_len:
+        if not cfg.use_inbatch_negatives:
+            # The BPR path scores through model.forward(), which has no notion of
+            # an example's position and would feed each target into its own history.
+            raise ValueError("history_len requires use_inbatch_negatives (--inbatch)")
+        # Row order must match the history sequence: RecDataset hands each row's
+        # index to the model as its position in that sequence.
+        train_df = train_df.sort_values(["user_idx", "timestamp"], kind="stable")
+        history = build_user_history(train_df, n_users)
 
     n_negatives = 0 if cfg.use_inbatch_negatives else cfg.negative_samples
     train_dataset = RecDataset(train_df, n_items, n_negatives, cfg.seed)
@@ -91,7 +110,8 @@ def train(cfg: Config | None = None) -> dict:
 
     # ── Model ─────────────────────────────────────────────────────────────────
     model = TwoTowerModel(
-        n_users, n_items, cfg.embedding_dim, cfg.hidden_dim, item_features=item_features
+        n_users, n_items, cfg.embedding_dim, cfg.hidden_dim, item_features=item_features,
+        history=history, history_len=cfg.history_len,
     ).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     # Scheduled on train loss, not val HR@K: HR@10 is a single leave-one-out hit
@@ -121,8 +141,8 @@ def train(cfg: Config | None = None) -> dict:
 
             for batch in train_loader:
                 if cfg.use_inbatch_negatives:
-                    user_ids, pos_ids = (t.to(device) for t in batch)
-                    user_emb = model.user_embedding(user_ids)
+                    user_ids, pos_ids, positions = (t.to(device) for t in batch)
+                    user_emb = model.user_embedding(user_ids, positions)
                     item_emb = model.item_embedding(pos_ids)
                     loss = inbatch_softmax_loss(
                         user_emb, item_emb, model.scale(), pos_ids, log_q
@@ -212,6 +232,7 @@ def train(cfg: Config | None = None) -> dict:
                 "embed_dim": cfg.embedding_dim,
                 "hidden_dim": cfg.hidden_dim,
                 "n_item_features": model.n_item_features,
+                "history_len": model.history_len,
             },
             model_path,
         )
@@ -271,6 +292,10 @@ if __name__ == "__main__":
     parser.add_argument("--neg-samples", type=int, default=4)
     parser.add_argument("--inbatch", action="store_true",
                         help="Train with in-batch sampled-softmax negatives instead of BPR")
+    parser.add_argument("--genome", action="store_true",
+                        help="Add tag-genome relevance scores to the item tower")
+    parser.add_argument("--history-len", type=int, default=0,
+                        help="User tower sees the mean of this many recent items (needs --inbatch)")
     parser.add_argument("--min-rating", type=float, default=4.0)
     parser.add_argument("--sample-users", type=int, default=None,
                         help="Subsample this many users for quick experiments")
@@ -284,6 +309,8 @@ if __name__ == "__main__":
         epochs=args.epochs,
         negative_samples=args.neg_samples,
         use_inbatch_negatives=args.inbatch,
+        use_genome_features=args.genome,
+        history_len=args.history_len,
         min_rating=args.min_rating,
         sample_users=args.sample_users,
         model_name=args.model_name,

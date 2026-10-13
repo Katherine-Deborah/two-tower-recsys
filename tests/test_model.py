@@ -89,6 +89,31 @@ def test_all_item_embeddings_uses_content_features():
     assert embs.shape == (n_items, 8)
 
 
+def test_history_only_sees_items_before_the_example():
+    """A training example's user embedding must not depend on its own target or later items."""
+    torch.manual_seed(0)
+    # user 0 watched items 1,2,3,4 in order; user 1 watched 5,6
+    seq = torch.tensor([1, 2, 3, 4, 5, 6], dtype=torch.int32)
+    start = torch.tensor([0, 4, 6])
+    model = TwoTowerModel(n_users=2, n_items=10, embed_dim=8, hidden_dim=16,
+                           history=(seq, start), history_len=3)
+    model.eval()
+
+    user, position = torch.tensor([0]), torch.tensor([2])  # target is seq[2] = item 3
+    before = model.user_embedding(user, position)
+
+    model.hist_seq[2:] = 9  # change the target and everything after it
+    assert torch.allclose(before, model.user_embedding(user, position))
+
+    model.hist_seq[1] = 9  # change an item watched before the target
+    assert not torch.allclose(before, model.user_embedding(user, position))
+
+    # A user's first interaction has no history, and must not borrow user 0's
+    first = model.user_embedding(torch.tensor([1]), torch.tensor([4]))
+    model.hist_seq[:4] = 7
+    assert torch.allclose(first, model.user_embedding(torch.tensor([1]), torch.tensor([4])))
+
+
 def test_model_without_content_features_is_unaffected(small_model):
     """Default (no item_features) keeps the old ID-only behaviour."""
     assert small_model.item_features is None

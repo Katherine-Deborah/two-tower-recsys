@@ -4,8 +4,10 @@ import pandas as pd
 from src.data_validation import validate_interactions
 from src.dataset import (
     RecDataset,
+    build_item_genome_features,
     build_item_genre_features,
     build_mappings,
+    build_user_history,
     kcore_filter,
     split_interactions,
 )
@@ -158,6 +160,29 @@ def test_genre_features_missing_movie_gets_zero_row():
     features = build_item_genre_features(item2id, movies)
     assert features.shape == (2, 1)
     assert features[1].sum().item() == 0.0  # I_UNKNOWN has no metadata
+
+
+def test_genome_features_flag_uncovered_items():
+    item2id = {"I1": 0, "I_UNKNOWN": 1, "I2": 2}
+    genome = pd.DataFrame({
+        "item_id": ["I1", "I1", "I2", "I2", "I_NOT_IN_CATALOGUE", "I_NOT_IN_CATALOGUE"],
+        "tag_id": [1, 2, 1, 2, 1, 2],
+        "relevance": [0.125, 0.75, 0.5, 0.25, 1.0, 1.0],
+    })
+    features = build_item_genome_features(item2id, genome)
+    assert features.tolist() == [
+        [0.125, 0.75, 1.0],
+        [0.0, 0.0, 0.0],  # no genome data: zero scores, coverage flag off
+        [0.5, 0.25, 1.0],
+    ]
+
+
+def test_user_history_layout():
+    train_df, _, _, user2id, _ = _build_dataset()
+    train_df = train_df.sort_values(["user_idx", "timestamp"], kind="stable")
+    seq, start = build_user_history(train_df, len(user2id))
+    for u, group in train_df.groupby("user_idx"):
+        assert seq[start[u] : start[u + 1]].tolist() == group["item_idx"].tolist()
 
 
 def test_negative_sampling_avoids_positives():

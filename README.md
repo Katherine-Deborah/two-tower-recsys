@@ -2,7 +2,7 @@
 
 > End-to-end movie recommendation system with an MLOps pipeline: Two-Tower retrieval model
 > trained on MovieLens 25M that **beats an ALS matrix-factorisation baseline** (test HR@10
-> 0.0883 vs 0.0856), experiment tracking with MLflow, FastAPI serving with cold-start
+> 0.1409 vs 0.0856), experiment tracking with MLflow, FastAPI serving with cold-start
 > fallback, data validation, monitoring, and CI/CD.
 
 [![CI](https://github.com/Katherine-Deborah/two-tower-recsys/actions/workflows/ci.yml/badge.svg)](https://github.com/Katherine-Deborah/two-tower-recsys/actions/workflows/ci.yml)
@@ -106,7 +106,10 @@ least 5 interactions. See `data/README.md` for schema and licensing.
 
 **Two-Tower architecture** for scalable retrieval:
 
-- **UserTower**: `Embedding → Linear → ReLU → Linear → L2-normalize`
+- **UserTower**: `[Embedding | mean embedding of the last 20 watched movies] → Linear →
+  ReLU → Linear → L2-normalize` — the watch-history half (`--history-len 20`) reuses the
+  item tower's ID embeddings, and each training example only sees movies watched
+  *before* its target
 - **ItemTower**: `[Embedding | multi-hot genre features] → Linear → ReLU → Linear →
   L2-normalize` — genres (from `movies.parquet`) are concatenated onto the ID embedding
   before the MLP, giving the item side a content signal ALS structurally can't use
@@ -144,9 +147,12 @@ Dataset after implicit-feedback conversion + 5-core filter: **160,770 users,
 | Two-Tower (+ temperature + genre features) | 0.0596 | 0.0293 | 0.0203 | superseded — see below |
 | Popularity | 0.0474 | 0.0238 | 0.0167 | strongest non-personalised baseline |
 | ALS (implicit MF) | 0.0856 | 0.0426 | 0.0298 | matrix factorisation reference |
-| **Two-Tower (+ in-batch negatives)** | **0.0883** | **0.0435** | **0.0301** | test set, best checkpoint (epoch 18/20) |
+| Two-Tower (+ in-batch negatives) | 0.0883 | 0.0435 | 0.0301 | first model past ALS (epoch 18/20) |
+| **Two-Tower (+ watch-history user tower)** | **0.1409** | **0.0722** | **0.0515** | test set, best checkpoint (epoch 20/20) |
 
-**The final model beats every baseline, including ALS — but it took four iterations to
+> The bar chart above predates the watch-history run and does not include it yet.
+
+**The final model beats every baseline, including ALS — but it took five iterations to
 get there, and the intermediate losses are reported above rather than hidden.**
 
 The first full run (HR@10 0.0375) lost to *both* baselines and converged after 2 epochs —
@@ -169,6 +175,17 @@ negatives, and **duplicate-item masking** prevents an item that appears twice in
 from being scored as its own negative. HR@10: 0.0596 → **0.0883** (+48%), past ALS on
 all three metrics — decisively on HR@10 (+3.2%), narrowly on NDCG@10 and MRR.
 
+The largest single gain came from **giving the user tower the watch history**. The
+evaluation asks what a user watches *next*, but a user tower that is only an ID lookup
+weighs a movie watched years ago the same as one watched yesterday. Concatenating the
+mean embedding of the user's last 20 watched movies onto the ID embedding took HR@10
+from 0.0883 to **0.1409** (+60%; +65% over ALS), with NDCG@10 and MRR up 66% and 71%.
+Each training example sees only the movies watched before its target, so the target
+never leaks into its own input. Two caveats: this is a single run with one seed, and the
+earlier rows were not re-run alongside it. Tag-genome relevance scores in the item tower
+(`--genome`) were tried in the same session and added nothing measurable (see
+`BUILD_LOG.md`).
+
 ![Validation HR@10 across runs](images/experiment_comparison.png)
 
 The previous iteration of this project (Amazon Video Games) reported HR@10 = 0.0187 as
@@ -179,7 +196,8 @@ final win credible.
 
 ![Training curves](images/training_curves.png)
 
-> Numbers regenerate via `make baselines` and `make train-inbatch`; figures via
+> Numbers regenerate via `make baselines`, `make train-inbatch` and
+> `python -m src.train --inbatch --history-len 20`; figures via
 > `make plot` (`artifacts/baseline_metrics.json`, MLflow run history).
 
 ---
@@ -314,10 +332,14 @@ shared across teams and data sources — not yet true here.
 ## What I'd Do With More Time
 
 - **Richer content features**: genre features (done — 19 categories, +3% HR@10) were a
-  weak signal; text/plot embeddings or cast/director metadata are the more likely lever
+  weak signal, and tag-genome scores showed no measurable gain in a reduced-scale
+  diagnostic; text/plot embeddings or cast/director metadata are the remaining lever
   for item cold-start and long-tail coverage
-- **Sequential modelling**: replace static user embedding with a transformer over
-  interaction history (SASRec / BERT4Rec)
+- **Sequential modelling**: the user tower now averages the last 20 watched movies
+  (done — +60% HR@10), which ignores their order; a transformer over the history
+  (SASRec / BERT4Rec) is the next step, as is tuning the window length
+- **Fresher test-time history**: at test time the history stops at the user's last
+  training movie and leaves out the validation movie
 - **ANN retrieval (FAISS/Qdrant)**: brute-force scoring is fine at 20K items; ANN is the
   path to 10M-item catalogues
 - **Two-stage retrieve-then-rank**: Two-Tower retrieves 200 candidates, a cross-feature
