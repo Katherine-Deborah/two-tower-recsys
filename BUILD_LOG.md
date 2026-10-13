@@ -703,7 +703,7 @@ below epoch-to-epoch noise, so the curve had flattened.
     log.)
 
 18. **The model wasn't being given what the evaluation asks about.** The chronological
-    split scores "what does this user watch next", but for five model generations the
+    split scores "what does this user watch next", but for four model generations the
     user tower was a static ID lookup with no notion of recency — every improvement went
     into the loss and the item side. Averaging the last 20 watched movies into the user
     tower was worth +60% HR@10, more than any earlier change. Lesson: before tuning the
