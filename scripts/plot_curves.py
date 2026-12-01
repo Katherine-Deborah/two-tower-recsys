@@ -5,7 +5,7 @@ Produces:
   images/training_curves.png      — loss + validation HR@10 for the latest full run
   images/experiment_comparison.png — val HR@10 across all full-scale runs
 
-Usage: python -m src.plot_curves
+Usage: python -m scripts.plot_curves
 """
 
 import os
@@ -17,7 +17,7 @@ import matplotlib.pyplot as plt
 import mlflow
 
 from src.config import Config
-from src.plot_style import (
+from scripts.plot_style import (
     BASELINE,
     BLUE,
     BLUE_STEPS,

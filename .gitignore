@@ -36,3 +36,6 @@ Thumbs.db
 
 # Docker
 *.log
+
+# Copied from src/ by `make demo`
+demo/src/

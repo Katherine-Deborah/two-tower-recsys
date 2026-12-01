@@ -1,6 +1,6 @@
 """
 Generates a clean draw.io-style model architecture diagram.
-Run: python -m src.plot_model_architecture
+Run: python -m scripts.plot_model_architecture
 """
 
 import matplotlib.pyplot as plt

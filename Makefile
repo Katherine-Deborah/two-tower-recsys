@@ -1,4 +1,4 @@
-.PHONY: install data train serve test lint docker-up docker-down clean
+.PHONY: install data train serve test lint docker-up docker-down clean demo
 
 # ── Setup ──────────────────────────────────────────────────────────────────────
 
@@ -54,7 +54,7 @@ docker-down:
 # ── MLflow UI ──────────────────────────────────────────────────────────────────
 
 plot:
-	python -m src.plot_curves
+	python -m scripts.plot_curves
 
 mlflow-ui:
 	mlflow ui --host 0.0.0.0 --port 5000
@@ -65,3 +65,12 @@ clean:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	find . -type f -name "*.pyc" -delete
 	rm -rf .pytest_cache .ruff_cache
+
+# ── Demo ───────────────────────────────────────────────────────────────────────
+
+# Copy the shared model code into demo/ so the Space folder is self-contained.
+# Run before uploading demo/ to Hugging Face.
+demo:
+	mkdir -p demo/src
+	cp src/model.py src/inference.py src/utils.py demo/src/
+	touch demo/src/__init__.py

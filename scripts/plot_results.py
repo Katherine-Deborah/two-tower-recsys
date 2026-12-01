@@ -4,7 +4,7 @@ Generate the README results bar chart: test HR@10 for every model.
 Baselines come from artifacts/baseline_metrics.json; Two-Tower variants from
 the finished full-scale MLflow runs (same variant mapping as plot_curves).
 
-Usage: python -m src.plot_results
+Usage: python -m scripts.plot_results
 """
 
 import json
@@ -17,8 +17,8 @@ import matplotlib.pyplot as plt
 import mlflow
 
 from src.config import Config
-from src.plot_curves import _full_runs, _variant_label
-from src.plot_style import (
+from scripts.plot_curves import _full_runs, _variant_label
+from scripts.plot_style import (
     BLUE_STEPS,
     INK,
     INK_SECONDARY,
