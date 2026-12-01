@@ -13,7 +13,7 @@ data:
 # ── Training ───────────────────────────────────────────────────────────────────
 
 train:
-	python -m src.train
+	python -m src.train --inbatch --history-len 20
 
 train-smoke:
 	python -m src.train --sample-users 10000 --epochs 3 --model-name two-tower-smoke
