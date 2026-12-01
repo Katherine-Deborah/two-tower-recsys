@@ -300,6 +300,7 @@ if __name__ == "__main__":
     parser.add_argument("--sample-users", type=int, default=None,
                         help="Subsample this many users for quick experiments")
     parser.add_argument("--model-name", type=str, default="two-tower-v1")
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     cfg = Config(
@@ -314,5 +315,6 @@ if __name__ == "__main__":
         min_rating=args.min_rating,
         sample_users=args.sample_users,
         model_name=args.model_name,
+        seed=args.seed,
     )
     train(cfg)
