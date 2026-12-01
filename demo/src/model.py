@@ -39,13 +39,25 @@ class TwoTowerModel(nn.Module):
         embed_dim: int = 64,
         hidden_dim: int = 128,
         item_features: torch.Tensor | None = None,
+        history: tuple[torch.Tensor, torch.Tensor] | None = None,
+        history_len: int = 0,
     ):
         super().__init__()
         self.n_users = n_users
         self.n_items = n_items
         self.embed_dim = embed_dim
         self.n_item_features = item_features.shape[1] if item_features is not None else 0
-        self.user_tower = Tower(n_users, embed_dim, hidden_dim)
+        self.history_len = history_len if history is not None else 0
+        # With history on, the user tower also sees the mean item embedding of
+        # the user's last `history_len` watched items (see _history_feat).
+        self.user_tower = Tower(
+            n_users, embed_dim, hidden_dim, feature_dim=embed_dim if self.history_len else 0
+        )
+        if self.history_len:
+            # Flat train sequences from build_user_history — fixed data, so
+            # buffers like item_features below.
+            self.register_buffer("hist_seq", history[0])
+            self.register_buffer("hist_start", history[1])
         self.item_tower = Tower(n_items, embed_dim, hidden_dim, feature_dim=self.n_item_features)
         if item_features is not None:
             # Fixed content features (e.g. multi-hot genres), not learned — registered
@@ -70,16 +82,40 @@ class TwoTowerModel(nn.Module):
             return None
         return self.item_features[item_ids]
 
+    def _history_feat(
+        self, user_ids: torch.Tensor, positions: torch.Tensor | None
+    ) -> torch.Tensor | None:
+        """
+        Mean item-ID embedding of each user's most recent watched items.
+
+        `positions` is each example's index into hist_seq; only items strictly
+        before it are used, so a training example never sees its own target or
+        anything the user watched later. With positions=None (eval/serving) the
+        window ends at the user's last train item.
+        """
+        if not self.history_len:
+            return None
+        start = self.hist_start[user_ids]
+        end = self.hist_start[user_ids + 1] if positions is None else positions
+        back = torch.arange(1, self.history_len + 1, device=user_ids.device)
+        idx = end.unsqueeze(1) - back  # (B, L), most recent first
+        valid = idx >= start.unsqueeze(1)
+        items = self.hist_seq[idx.clamp(min=0)]
+        emb = self.item_tower.embedding(items) * valid.unsqueeze(-1)
+        return emb.sum(dim=1) / valid.sum(dim=1, keepdim=True).clamp(min=1)
+
     def forward(
         self, user_ids: torch.Tensor, item_ids: torch.Tensor
     ) -> torch.Tensor:
         """Returns dot-product similarity score for each (user, item) pair."""
-        u = self.user_tower(user_ids)
+        u = self.user_embedding(user_ids)
         v = self.item_tower(item_ids, self._item_feat(item_ids))
         return (u * v).sum(dim=-1)
 
-    def user_embedding(self, user_ids: torch.Tensor) -> torch.Tensor:
-        return self.user_tower(user_ids)
+    def user_embedding(
+        self, user_ids: torch.Tensor, positions: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        return self.user_tower(user_ids, self._history_feat(user_ids, positions))
 
     def item_embedding(self, item_ids: torch.Tensor) -> torch.Tensor:
         return self.item_tower(item_ids, self._item_feat(item_ids))

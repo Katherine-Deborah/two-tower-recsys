@@ -32,12 +32,22 @@ def load_model_and_mappings(
         # genre matrix saved at training time (it's a buffer, not a parameter).
         item_features = torch.zeros(checkpoint["n_items"], n_item_features)
 
+    # Same placeholder trick for the watch-history buffers of a history-based
+    # user tower (absent from older checkpoints).
+    state = checkpoint["model_state_dict"]
+    history_len = checkpoint.get("history_len", 0)
+    history = None
+    if history_len:
+        history = (torch.zeros_like(state["hist_seq"]), torch.zeros_like(state["hist_start"]))
+
     model = TwoTowerModel(
         n_users=checkpoint["n_users"],
         n_items=checkpoint["n_items"],
         embed_dim=checkpoint["embed_dim"],
         hidden_dim=checkpoint["hidden_dim"],
         item_features=item_features,
+        history=history,
+        history_len=history_len,
     ).to(device)
     model.load_state_dict(checkpoint["model_state_dict"])
     model.eval()
