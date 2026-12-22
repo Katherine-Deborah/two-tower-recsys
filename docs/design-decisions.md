@@ -20,14 +20,15 @@ Dataset after implicit-feedback conversion + 5-core filter: **160,770 users,
 | Two-Tower (+ learnable temperature) | 0.0578 | 0.0285 | 0.0197 | superseded — see below |
 | Two-Tower (+ temperature + genre features) | 0.0596 | 0.0293 | 0.0203 | superseded — see below |
 | Popularity | 0.0474 | 0.0238 | 0.0167 | strongest non-personalised baseline |
-| ALS (implicit MF) | 0.0856 | 0.0426 | 0.0298 | matrix factorisation reference |
-| Two-Tower (+ in-batch negatives) | 0.0883 | 0.0435 | 0.0301 | first model past ALS (epoch 18/20) |
+| ALS (implicit MF, tuned) | 0.0927 | 0.0458 | 0.0318 | alpha 5, regularization 1.0, picked on validation |
+| Two-Tower (+ in-batch negatives) | 0.0883 | 0.0435 | 0.0301 | epoch 18/20; below tuned ALS |
 | **Two-Tower (+ watch-history user tower)** | **0.1409** | **0.0722** | **0.0515** | test set, best checkpoint (epoch 20/20) |
 
-> The bar chart above predates the watch-history run and does not include it yet.
-
-**The final model beats every baseline, including ALS — but it took five iterations to
-get there, and the intermediate losses are reported above rather than hidden.**
+**The final model beats every baseline, including tuned ALS, by 52% on HR@10.** It took five
+iterations, and the weaker results are reported above rather than hidden. ALS was first run at
+its default settings (0.0856), which the in-batch model appeared to beat. A 12-setting search
+over `alpha` and regularization (`artifacts/als_tuning.json`) lifted ALS to 0.0927, so that
+earlier win did not hold. Only the watch-history model clears the tuned baseline.
 
 The first full run (HR@10 0.0375) lost to *both* baselines and converged after 2 epochs —
 see `BUILD_LOG.md` for the two training bugs fixed before that number was trusted (an LR
@@ -39,21 +40,18 @@ inside the training loss) took HR@10 to 0.0578 (+54%), clearing popularity. Genr
 features in the item tower added a modest +3% (0.0596) — honestly reported after a
 reduced-scale diagnostic had suggested +11%.
 
-The step that closed the ALS gap was **replacing per-example sampled negatives with
-in-batch negatives**: a sampled-softmax loss where every other positive in a 1024-batch
-serves as a negative, giving ~1023 hard, popularity-distributed negatives per positive
-at no extra forward-pass cost — the standard industrial two-tower training signal
-(YouTube/Google retrieval). Two details matter: a **logQ correction** (Yi et al., 2019)
-subtracts each item's log sampling probability so popular items aren't over-penalised as
-negatives, and **duplicate-item masking** prevents an item that appears twice in a batch
-from being scored as its own negative. HR@10: 0.0596 → **0.0883** (+48%), past ALS on
-all three metrics — decisively on HR@10 (+3.2%), narrowly on NDCG@10 and MRR.
+**Replacing per-example sampled negatives with in-batch negatives** was the step that brought
+the model close to ALS: a sampled-softmax loss where every other positive in a 1024-batch serves
+as a negative. Two details matter: a **logQ correction** (Yi et al., 2019) subtracts each item's
+log sampling probability so popular items aren't over-penalised as negatives, and
+**duplicate-item masking** prevents an item that appears twice in a batch from being scored as
+its own negative. HR@10: 0.0596 → **0.0883** (+48%).
 
 The largest single gain came from **giving the user tower the watch history**. The
 evaluation asks what a user watches *next*, but a user tower that is only an ID lookup
 weighs a movie watched years ago the same as one watched yesterday. Concatenating the
 mean embedding of the user's last 20 watched movies onto the ID embedding took HR@10
-from 0.0883 to **0.1409** (+60%; +65% over ALS), with NDCG@10 and MRR up 66% and 71%.
+from 0.0883 to **0.1409** (+60%; +52% over tuned ALS), with NDCG@10 and MRR up 66% and 71% on the previous model.
 Each training example sees only the movies watched before its target, so the target
 never leaks into its own input. Two caveats: this is a single run with one seed, and the
 earlier rows were not re-run alongside it. Tag-genome relevance scores in the item tower
@@ -61,6 +59,8 @@ earlier rows were not re-run alongside it. Tag-genome relevance scores in the it
 `BUILD_LOG.md`).
 
 ![Validation HR@10 across runs](../images/experiment_comparison.png)
+
+> This comparison covers the earlier runs only; the watch-history run is charted below.
 
 The previous iteration of this project (Amazon Video Games) reported HR@10 = 0.0187 as
 "47× random" — which would have *lost* to popularity, just silently. Baselines exist
@@ -94,14 +94,9 @@ workers, then ANN retrieval (see below).
 **Why Two-Tower over Matrix Factorisation?**
 Two-Tower separates the user and item encoding paths, enabling pre-computation of all item
 embeddings at startup. At inference, a recommendation is a single matrix-vector product.
-For three model generations the results table showed the honest cost of that flexibility:
-the Two-Tower trailed ALS, a much simpler model that solves a global least-squares optimum
-over the full matrix each iteration. The argument made then was that the architecture has
-open slots (the item tower's feature input, the training loss) that a fixed ALS factor
-matrix structurally doesn't — and the final iteration cashed that argument in: switching
-the training signal to in-batch sampled softmax (a change that is *only possible because*
-the loss is an open slot) pushed the Two-Tower past ALS on all three metrics. Content
-features (genres) and the learnable temperature each contributed along the way.
+For four model generations the results table showed the honest cost of that flexibility: the
+Two-Tower trailed ALS, a much simpler model. The architecture's advantage is its open slots
+(tower inputs and training loss), and the watch-history input is what finally cashed that in.
 
 **Why in-batch negatives over sampled BPR?**
 With ~20K items, any fixed number of per-example sampled negatives is a weak training
@@ -114,7 +109,7 @@ standard corrections make it work: logQ correction (subtract `log q_j` from each
 logit, else popular items are over-penalised for appearing as negatives so often) and
 duplicate masking (a popular item appearing as two rows' positive in one batch must not
 be scored as its own negative). Result: +48% HR@10 over the best sampled-negative
-variant, and the first win over ALS.
+variant.
 
 **Why a learnable temperature on the similarity score?**
 Both towers L2-normalise their output (for a stable, bounded similarity metric), which
@@ -163,6 +158,12 @@ Eight explicit checks (nulls, ranges, duplicates, dtypes, row counts) cover the 
 modes that actually corrupt embedding training, run in milliseconds, and have zero heavy
 dependencies. A framework like Great Expectations earns its weight when checks must be
 shared across teams and data sources — not yet true here.
+
+**Why filter similar movies by genre?**
+Nearest neighbours in the learned space reflect who watched what, so The Matrix returned
+American Beauty. `/similar` now keeps only items whose genre overlap (Jaccard) with the query is
+at least 0.5, still ordered by cosine similarity. This is a hand-written rule, not something the
+model learned. It was judged by eye on a few titles and does not affect HR@10.
 
 ## Future work
 

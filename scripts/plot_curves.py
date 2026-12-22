@@ -16,7 +16,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import mlflow
 
-from src.config import Config
 from scripts.plot_style import (
     BASELINE,
     BLUE,
@@ -27,6 +26,7 @@ from scripts.plot_style import (
     new_figure,
     style_axis,
 )
+from src.config import Config
 
 # Full-scale runs all share the run name "two-tower-v1"; identify each variant
 # by its logged test HR@10 (stable — these are the published numbers).
@@ -39,14 +39,19 @@ VARIANT_BY_TEST_HR = {
 
 
 def _full_runs(client, exp_id):
-    """Finished full-scale runs (no user subsample), oldest first."""
+    """Finished full-scale runs (no user subsample, no repeat seeds), oldest first."""
     runs = client.search_runs(
         exp_id, filter_string="status = 'FINISHED'", order_by=["attributes.start_time ASC"]
     )
-    return [r for r in runs if r.data.params.get("sample_users") in (None, "None")]
+    return [
+        r for r in runs
+        if r.data.params.get("sample_users") in (None, "None") and "-seed" not in r.info.run_name
+    ]
 
 
 def _variant_label(run) -> str:
+    if run.data.params.get("history_len") not in (None, "0"):
+        return "+ watch history"
     hr = round(run.data.metrics.get("test_HR_at_10", -1), 4)
     return VARIANT_BY_TEST_HR.get(hr, run.info.run_name)
 

@@ -551,6 +551,18 @@ below epoch-to-epoch noise, so the curve had flattened.
 
 ---
 
+## 2026-12-22 — Tuned ALS, genre filter for similar movies, resumable training
+
+- ALS was only ever run at default settings. A 12-setting search (`alpha` 1/5/10/20,
+  regularization 0.01/0.1/1.0, 64 factors), selected on validation, moved test HR@10 from 0.0856
+  to **0.0927**. The two-tower lead is **+52%**, not +65%, and the in-batch-only model (0.0883)
+  no longer beats ALS.
+- `/similar` filters to items with genre Jaccard >= 0.5. A hand rule, checked by eye only.
+- Training saves its state each epoch and resumes after an interruption.
+- Fixed `src/baselines.py`, which a cleanup of `build_mappings` had broken.
+
+---
+
 ## Issues I Faced (portfolio material)
 
 1. **Python packaging landmine — `pkg_resources` removed.** Fresh Python 3.12 venv +

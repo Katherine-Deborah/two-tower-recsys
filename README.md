@@ -18,6 +18,9 @@ closer a user's numbers are to a movie's numbers, the better the match.
 - The **user tower** looks at the user and the last 20 movies they watched. This was the
   biggest improvement.
 
+The "similar movies" lookup also applies a simple rule on top of the model: a result must
+share enough genres with the movie you picked.
+
 ## Results
 
 How often the movie a user watched next appears in their top 10 recommendations
@@ -26,10 +29,10 @@ How often the movie a user watched next appears in their top 10 recommendations
 | Model | HR@10 |
 |-------|-------|
 | Most popular movies | 0.047 |
-| ALS (a standard recommender) | 0.086 |
+| ALS (a standard recommender, tuned on validation data) | 0.093 |
 | **This model** | **0.141** |
 
-This is a single training run. See [docs/design-decisions.md](docs/design-decisions.md)
+The model scores 52% above tuned ALS. This is a single training run. See [docs/design-decisions.md](docs/design-decisions.md)
 for how the model improved step by step, and [BUILD_LOG.md](BUILD_LOG.md) for the full history.
 
 ## Run it

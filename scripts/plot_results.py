@@ -16,7 +16,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import mlflow
 
-from src.config import Config
 from scripts.plot_curves import _full_runs, _variant_label
 from scripts.plot_style import (
     BLUE_STEPS,
@@ -26,6 +25,7 @@ from scripts.plot_style import (
     new_figure,
     style_axis,
 )
+from src.config import Config
 
 BASELINE_GRAY = "#898781"
 
@@ -40,7 +40,7 @@ def plot_results(out_dir: str = "images") -> None:
     rows = [
         ("Random", baselines["random"]["HR@10"], BASELINE_GRAY),
         ("Popularity", baselines["popularity"]["HR@10"], BASELINE_GRAY),
-        ("ALS", baselines["als"]["HR@10"], BASELINE_GRAY),
+        ("ALS (tuned)", baselines["als"]["HR@10"], BASELINE_GRAY),
     ]
 
     mlflow.set_tracking_uri(cfg.mlflow_tracking_uri)
@@ -66,7 +66,7 @@ def plot_results(out_dir: str = "images") -> None:
         ax.text(value + max(values) * 0.012, bar.get_y() + bar.get_height() / 2,
                 f"{value:.4f}", va="center", fontsize=9, color=INK_SECONDARY)
 
-    ax.set_xlabel("Test HR@10 (leave-one-out, full catalogue)")
+    ax.set_xlabel("Test HR@10 (chronological split, full catalogue)")
     ax.set_xlim(0, max(values) * 1.14)
     ax.set_title("MovieLens 25M — test HR@10 by model", fontweight="bold",
                  fontsize=12, loc="left", color=INK)
