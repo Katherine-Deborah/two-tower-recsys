@@ -17,7 +17,7 @@ def evaluate_factors(
     batch_size: int = 2048,
 ) -> dict[str, float]:
     """
-    Vectorised leave-one-out evaluation for any factor model.
+    Vectorised chronological-split evaluation for any factor model.
 
     Scores every test user against every item in one matmul per batch,
     masks each user's known train positives, then computes the rank of the
@@ -79,7 +79,7 @@ def evaluate(
     exclude_train: dict[int, np.ndarray] | None = None,
     batch_size: int = 2048,
 ) -> dict[str, float]:
-    """Leave-one-out evaluation of a TwoTowerModel against the full catalogue."""
+    """Chronological-split evaluation of a TwoTowerModel against the full catalogue."""
     model.eval()
     device = all_item_embeddings.device
 

@@ -1,5 +1,5 @@
 """
-Non-neural baselines evaluated under the exact same leave-one-out protocol
+Non-neural baselines evaluated under the exact same chronological evaluation protocol
 as the Two-Tower model. If the neural model can't beat popularity, it isn't
 learning personalisation — this is the honest bar, not the random baseline.
 
@@ -40,10 +40,10 @@ def popularity_baseline(
     )
 
 
-def als_baseline(
-    train_df, n_users: int, n_items: int, test_users, test_items, k, exclude_train,
-    factors: int = 64, regularization: float = 0.01, iterations: int = 15, seed: int = 42,
-) -> dict[str, float]:
+def als_factors(
+    train_df, n_users: int, n_items: int, factors: int = 64, regularization: float = 0.01,
+    alpha: float = 1.0, iterations: int = 15, seed: int = 42,
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Implicit-feedback ALS (Hu, Koren & Volinsky 2008) via the `implicit` library."""
     from implicit.als import AlternatingLeastSquares
 
@@ -58,6 +58,7 @@ def als_baseline(
     model = AlternatingLeastSquares(
         factors=factors,
         regularization=regularization,
+        alpha=alpha,
         iterations=iterations,
         random_state=seed,
     )
@@ -65,9 +66,7 @@ def als_baseline(
 
     user_factors = torch.from_numpy(np.asarray(model.user_factors))
     item_factors = torch.from_numpy(np.asarray(model.item_factors))
-    return evaluate_factors(
-        user_factors, item_factors, test_users, test_items, k, exclude_train
-    )
+    return user_factors, item_factors
 
 
 def run_baselines(cfg: Config | None = None) -> dict[str, dict[str, float]]:
@@ -76,7 +75,7 @@ def run_baselines(cfg: Config | None = None) -> dict[str, dict[str, float]]:
 
     print("[baselines] Loading data...")
     df = load_and_preprocess(cfg)
-    user2id, item2id, _, _ = build_mappings(df)
+    user2id, item2id, _ = build_mappings(df)
     n_users, n_items = len(user2id), len(item2id)
     train_df, val_df, test_df = split_interactions(df, user2id, item2id)
     print(f"[baselines] {n_users:,} users, {n_items:,} items, train={len(train_df):,}")
@@ -96,12 +95,27 @@ def run_baselines(cfg: Config | None = None) -> dict[str, dict[str, float]]:
     )
     print(f"[baselines] popularity done in {time.time() - t0:.1f}s")
 
-    t0 = time.time()
-    results["als"] = als_baseline(
-        train_df, n_users, n_items, test_users, test_items, k, exclude_train,
-        factors=cfg.embedding_dim, seed=cfg.seed,
-    )
-    print(f"[baselines] ALS done in {time.time() - t0:.1f}s")
+    # Tune ALS on the validation item, then score only the winner on test.
+    val_users = torch.tensor(val_df["user_idx"].values, dtype=torch.long)
+    val_items = torch.tensor(val_df["item_idx"].values, dtype=torch.long)
+    trials, best, best_factors = [], None, None
+    for alpha in (1, 5, 10, 20):
+        for reg in (0.01, 0.1, 1.0):
+            t0 = time.time()
+            factors = als_factors(
+                train_df, n_users, n_items, cfg.embedding_dim, reg, alpha, seed=cfg.seed
+            )
+            val = evaluate_factors(*factors, val_users, val_items, k, exclude_train)
+            trial = {"alpha": alpha, "regularization": reg, f"val_HR@{k}": val[f"HR@{k}"]}
+            trials.append(trial)
+            print(f"[baselines] ALS {trial} ({time.time() - t0:.0f}s)", flush=True)
+            if best is None or trial[f"val_HR@{k}"] > best[f"val_HR@{k}"]:
+                best, best_factors = trial, factors
+    results["als"] = evaluate_factors(*best_factors, test_users, test_items, k, exclude_train)
+    print(f"[baselines] best ALS: {best}")
+    Path("artifacts").mkdir(exist_ok=True)
+    with open("artifacts/als_tuning.json", "w") as f:
+        json.dump({"best": best, "trials": trials}, f, indent=2)
 
     print(f"\n{'model':<12} {'HR@' + str(k):>8} {'NDCG@' + str(k):>8} {'MRR':>8}")
     for name, m in results.items():

@@ -49,7 +49,7 @@ def train(cfg: Config | None = None) -> dict:
     if not report["success"]:
         raise ValueError("Data validation failed. Fix issues before training.")
 
-    user2id, item2id, id2user, id2item = build_mappings(df)
+    user2id, item2id, id2item = build_mappings(df)
     n_users, n_items = len(user2id), len(item2id)
     print(f"[train] {n_users:,} users, {n_items:,} items")
 
@@ -114,7 +114,7 @@ def train(cfg: Config | None = None) -> dict:
         history=history, history_len=cfg.history_len,
     ).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
-    # Scheduled on train loss, not val HR@K: HR@10 is a single leave-one-out hit
+    # Scheduled on train loss, not val HR@K: HR@10 is a single held-out hit
     # per user (~160K noisy Bernoulli draws at a ~1% base rate), so epoch-to-epoch
     # swings of 0.005-0.01 are normal noise, not a plateau signal. Train loss is
     # averaged over 12M+ interactions per epoch and is far smoother.
@@ -134,7 +134,21 @@ def train(cfg: Config | None = None) -> dict:
         patience_counter = 0
         best_state = None
 
-        for epoch in range(1, cfg.epochs + 1):
+        # Resume after an interrupted run: state is saved after every epoch.
+        resume_path = Path(cfg.model_dir) / f"{cfg.model_name}.resume"
+        start_epoch = 1
+        if resume_path.exists():
+            saved = torch.load(resume_path, map_location="cpu", weights_only=True)
+            model.load_state_dict(saved["model"])
+            optimizer.load_state_dict(saved["optimizer"])
+            scheduler.load_state_dict(saved["scheduler"])
+            torch.set_rng_state(saved["rng"])
+            best_hr, best_epoch = saved["best_hr"], saved["best_epoch"]
+            best_state, patience_counter = saved["best_state"], saved["patience"]
+            start_epoch = saved["epoch"] + 1
+            print(f"[train] resuming from epoch {start_epoch}")
+
+        for epoch in range(start_epoch, cfg.epochs + 1):
             model.train()
             total_loss = 0.0
             t0 = time.time()
@@ -203,12 +217,27 @@ def train(cfg: Config | None = None) -> dict:
                 patience_counter = 0
             else:
                 patience_counter += 1
-                if patience_counter >= cfg.early_stopping_patience:
-                    print(f"[train] Early stopping at epoch {epoch} (best epoch={best_epoch})")
-                    break
+
+            resume_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = resume_path.with_suffix(".tmp")
+            torch.save(
+                {
+                    "model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler.state_dict(), "rng": torch.get_rng_state(),
+                    "epoch": epoch, "best_hr": float(best_hr), "best_epoch": best_epoch,
+                    "best_state": best_state, "patience": patience_counter,
+                },
+                tmp_path,
+            )
+            tmp_path.replace(resume_path)  # never leaves a half-written file
+
+            if patience_counter >= cfg.early_stopping_patience:
+                print(f"[train] Early stopping at epoch {epoch} (best epoch={best_epoch})")
+                break
 
         # ── Final test-set evaluation with the best checkpoint ────────────────
         model.load_state_dict(best_state)
+        resume_path.unlink(missing_ok=True)
         all_item_emb = model.all_item_embeddings(device=device)
         test_metrics = evaluate(
             model, test_users, test_items, all_item_emb, cfg.top_k,

@@ -162,24 +162,11 @@ def inbatch_softmax_loss(
     return F.cross_entropy(logits, labels)
 
 
-def bpr_loss(
-    pos_scores: torch.Tensor,
-    neg_scores: torch.Tensor,
-    l2_reg: float = 0.0,
-    model_params: list | None = None,
-) -> torch.Tensor:
+def bpr_loss(pos_scores: torch.Tensor, neg_scores: torch.Tensor) -> torch.Tensor:
     """
     Bayesian Personalised Ranking loss.
     neg_scores shape: (batch, n_negatives) or (batch,)
     """
     if neg_scores.dim() == 2:
-        # Average over negatives
-        loss = -F.logsigmoid(pos_scores.unsqueeze(1) - neg_scores).mean()
-    else:
-        loss = -F.logsigmoid(pos_scores - neg_scores).mean()
-
-    if l2_reg > 0 and model_params:
-        l2 = sum(p.norm(2) for p in model_params if p.requires_grad)
-        loss = loss + l2_reg * l2
-
-    return loss
+        pos_scores = pos_scores.unsqueeze(1)  # broadcast over the negatives
+    return -F.logsigmoid(pos_scores - neg_scores).mean()

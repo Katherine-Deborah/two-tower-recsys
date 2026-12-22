@@ -44,10 +44,10 @@ def load_and_preprocess(cfg: Config) -> pd.DataFrame:
 def kcore_filter(df: pd.DataFrame, k: int, max_iters: int = 20) -> pd.DataFrame:
     """
     Iteratively drop users and items with fewer than k interactions until stable.
-    Guarantees every remaining user has >= k interactions, so the leave-one-out
+    Guarantees every remaining user has >= k interactions, so the chronological
     split (train/val/test per user) is always non-empty.
     """
-    k = max(k, 3)  # leave-one-out needs >= 3 interactions per user
+    k = max(k, 3)  # the chronological split needs >= 3 interactions per user
     for _ in range(max_iters):
         n_before = len(df)
         user_counts = df.groupby("user_id")["item_id"].transform("count")
@@ -126,21 +126,20 @@ def build_user_history(train_df: pd.DataFrame, n_users: int) -> tuple[torch.Tens
     return seq, start
 
 
-def build_mappings(df: pd.DataFrame) -> tuple[dict, dict, dict, dict]:
+def build_mappings(df: pd.DataFrame) -> tuple[dict, dict, dict]:
     users = sorted(df["user_id"].unique())
     items = sorted(df["item_id"].unique())
     user2id = {u: i for i, u in enumerate(users)}
     item2id = {it: i for i, it in enumerate(items)}
-    id2user = {i: u for u, i in user2id.items()}
     id2item = {i: it for it, i in item2id.items()}
-    return user2id, item2id, id2user, id2item
+    return user2id, item2id, id2item
 
 
 def split_interactions(
     df: pd.DataFrame, user2id: dict, item2id: dict
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """
-    Leave-one-out split (time-based):
+    Chronological evaluation split:
       - test  = last interaction per user
       - val   = second-to-last interaction per user
       - train = everything else

@@ -73,7 +73,7 @@ def test_kcore_filter_enforces_minimums():
 
 
 def test_kcore_filter_floor_of_three():
-    """Even with k=1, every user keeps >= 3 interactions (leave-one-out needs it)."""
+    """Even with k=1, every user keeps >= 3 interactions (the chronological split needs it)."""
     df = _make_df(n_users=30, n_items=40, n_rows=600)
     filtered = kcore_filter(df, k=1)
     assert (filtered.groupby("user_id")["item_id"].count() >= 3).all()
@@ -84,7 +84,7 @@ def test_kcore_filter_floor_of_three():
 def _build_dataset(n_users=15, n_items=30, n_rows=250):
     df = _make_df(n_users, n_items, n_rows)
     df = kcore_filter(df, k=3)  # mirror the real pipeline: filter BEFORE mappings
-    user2id, item2id, _, _ = build_mappings(df)
+    user2id, item2id, _ = build_mappings(df)
     train_df, val_df, test_df = split_interactions(df, user2id, item2id)
     return train_df, val_df, test_df, user2id, item2id
 
