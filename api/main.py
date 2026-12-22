@@ -165,6 +165,7 @@ def get_similar(item_id: str, top_k: int = 10):
         state.ALL_ITEM_EMB,
         top_k,
         item_titles=state.ITEM_TITLES,
+        item_genres=state.MODEL.item_features,
     )
     latency_s = time.perf_counter() - t0
 

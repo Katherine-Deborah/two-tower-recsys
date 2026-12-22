@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+from src.inference import similar_items
 from src.model import TwoTowerModel, bpr_loss, inbatch_softmax_loss
 
 
@@ -211,3 +212,12 @@ def test_bpr_loss_backward():
     # Gradients should exist
     for p in model.parameters():
         assert p.grad is not None
+
+
+def test_similar_items_genre_filter():
+    ids = {f"i{n}": n for n in range(4)}
+    emb = torch.nn.functional.normalize(torch.tensor([[1.0, 0], [1, 0], [1, 1], [0, 1]]), dim=1)
+    genres = torch.tensor([[1.0, 0], [0, 1], [1, 1], [1, 0]])
+    out = similar_items("i0", ids, {n: i for i, n in ids.items()}, emb, 10, item_genres=genres)
+    # i1 is closest by cosine but shares no genre; the rest stay in cosine order
+    assert [r["item_id"] for r in out] == ["i2", "i3"]

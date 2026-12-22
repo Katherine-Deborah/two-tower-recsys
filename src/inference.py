@@ -24,18 +24,16 @@ def load_model_and_mappings(
 
     checkpoint = torch.load(model_path, map_location=device, weights_only=True)
 
-    # Older checkpoints predate content features and won't carry this key.
-    n_item_features = checkpoint.get("n_item_features", 0)
+    n_item_features = checkpoint["n_item_features"]
     item_features = None
     if n_item_features:
         # Placeholder only — load_state_dict below overwrites it with the real
         # genre matrix saved at training time (it's a buffer, not a parameter).
         item_features = torch.zeros(checkpoint["n_items"], n_item_features)
 
-    # Same placeholder trick for the watch-history buffers of a history-based
-    # user tower (absent from older checkpoints).
+    # Same placeholder trick for the watch-history buffers of a history-based user tower.
     state = checkpoint["model_state_dict"]
-    history_len = checkpoint.get("history_len", 0)
+    history_len = checkpoint["history_len"]
     history = None
     if history_len:
         history = (torch.zeros_like(state["hist_seq"]), torch.zeros_like(state["hist_start"]))
@@ -54,10 +52,6 @@ def load_model_and_mappings(
 
     with open(mappings_path) as f:
         mappings = json.load(f)
-
-    # Older artifacts may not carry these keys
-    mappings.setdefault("popular_items", [])
-    mappings.setdefault("item_titles", {})
 
     # Pre-compute all item embeddings once — avoids re-running the item tower per request
     all_item_emb = model.all_item_embeddings(device=device)  # (n_items, D)
@@ -130,9 +124,14 @@ def similar_items(
     all_item_embeddings: torch.Tensor,
     top_k: int = 10,
     item_titles: dict[str, str] | None = None,
+    item_genres: torch.Tensor | None = None,
 ) -> list[dict]:
     """
     Return top-K items most similar (cosine) to the given item.
+
+    With `item_genres` (multi-hot, n_items x n_genres), only items whose genre
+    overlap (Jaccard) with the query is at least 0.5 are kept. This is a
+    hand-written filter on top of the model; order is still by cosine.
     """
     if item_id not in item2id:
         raise KeyError(f"Unknown item_id: {item_id!r}")
@@ -143,5 +142,12 @@ def similar_items(
     scores = (query_emb @ all_item_embeddings.T).squeeze(0)       # (n_items,)
     scores[iid] = float("-inf")                                    # exclude self
 
-    top_scores, top_indices = torch.topk(scores, min(top_k, len(scores) - 1))
+    if item_genres is not None and item_genres[iid].any():
+        shared = (item_genres * item_genres[iid]).sum(dim=1)
+        union = item_genres.sum(dim=1) + item_genres[iid].sum() - shared
+        scores[shared < 0.5 * union] = float("-inf")
+
+    # May return fewer than top_k if few items pass the filter.
+    k = min(top_k, int(torch.isfinite(scores).sum()))
+    top_scores, top_indices = torch.topk(scores, k)
     return _format_results(top_indices.tolist(), top_scores.tolist(), id2item, item_titles)
